@@ -91,8 +91,9 @@ def _decode_anchors(interpreter: str, specs) -> list[dict]:
 
 
 @pytest.mark.parametrize("corrected_baseline", [False, True])
+@pytest.mark.parametrize("exclude_first", [False, True], ids=["normal", "excluded"])
 def test_motor_punctuation_publication_preserves_sources_and_deduplication(
-    curated_v1_episode, tmp_path, corrected_baseline
+    curated_v1_episode, tmp_path, corrected_baseline, exclude_first
 ):
     interpreter = os.environ.get("VLA_LEROBOT_PYTHON")
     if not interpreter:
@@ -143,6 +144,15 @@ def test_motor_punctuation_publication_preserves_sources_and_deduplication(
         for name in ["tasks.jsonl", "episodes.jsonl"]:
             p = baseline / "meta" / name
             p.write_text(p.read_text().replace(ORIGINAL + '"', PUBLISHED + '"'))
+    excluded_key = None
+    if exclude_first:
+        excluded_key = _source_key(
+            read_rows(incoming / "meta/source_provenance.jsonl")[0]
+        )[0]
+        p = baseline / "meta/info.json"
+        info = json.loads(p.read_text())
+        info["published_source_run_keys"] = old_keys + [excluded_key]
+        p.write_text(json.dumps(info))
     original_files = {
         p: hashlib.sha256(p.read_bytes()).hexdigest()
         for dataset in datasets
@@ -155,6 +165,7 @@ def test_motor_punctuation_publication_preserves_sources_and_deduplication(
         baseline_revision="a" * 40,
         source_export_fingerprint="b" * 64,
     )
+    assert plan["excluded_count"] == int(exclude_first)
     rebuilt = tmp_path / "rebuilt_motor"
     evidence = rebuild_logical_dataset(
         incoming, baseline, plan, rebuilt, lerobot_python=interpreter
@@ -170,6 +181,11 @@ def test_motor_punctuation_publication_preserves_sources_and_deduplication(
     assert all(r["task_instruction"] == PUBLISHED for r in rows)
     assert all(r["task_normalization"]["rule"] == RULE for r in rows)
     assert all(_source_key(r)[0] == r["source_run_key"] for r in rows)
+    if exclude_first:
+        assert excluded_key not in {r["source_run_key"] for r in rows}
+        info = json.loads((rebuilt / "meta/info.json").read_text())
+        assert info["excluded_source_runs"][0]["source_run_key"] == excluded_key
+        assert excluded_key in info["published_source_run_keys"]
     assert json.loads((rebuilt / "meta/info.json").read_text())["total_tasks"] == 1
     assert all(
         r["tasks"] == [PUBLISHED] for r in read_rows(rebuilt / "meta/episodes.jsonl")
@@ -185,6 +201,7 @@ def test_motor_punctuation_publication_preserves_sources_and_deduplication(
     )
     assert duplicate["to_append"] == 0
     assert duplicate["already_present"] == len(plan["append_indices"])
+    assert duplicate["excluded_count"] == int(exclude_first)
     for p in (baseline / "videos").rglob("*.mp4"):
         assert p.read_bytes() == (rebuilt / p.relative_to(baseline)).read_bytes()
     assert all(

@@ -159,6 +159,7 @@ def plan_logical_merge(
     baseline_revision: str | None = None,
     source_export_fingerprint: str,
     legacy_camera_baseline_revisions: Collection[str] | None = None,
+    historical_source_run_keys: Collection[str] | None = None,
 ) -> dict:
     """Return an auditable plan; never conflate task identity with episode identity."""
 
@@ -180,6 +181,30 @@ def plan_logical_merge(
         baseline is not None and baseline_revision in registered_legacy
     )
     prior = baseline["provenance"] if baseline else []
+    info = baseline["info"] if baseline else {}
+    known = _validated_source_keys(info.get("published_source_run_keys", []))
+    known |= _validated_source_keys(list(historical_source_run_keys or []))
+    exclusions = {}
+    records = info.get("excluded_source_runs", [])
+    if not isinstance(records, list):
+        raise InvalidDatasetRootError("excluded source runs must be a list")
+    for record in records:
+        if (
+            not isinstance(record, dict)
+            or not isinstance(record.get("reason"), str)
+            or not record["reason"].strip()
+        ):
+            raise InvalidDatasetRootError("invalid source exclusion record")
+        key = next(iter(_validated_source_keys([record.get("source_run_key")])))
+        if key in exclusions:
+            raise InvalidDatasetRootError("duplicate source exclusion record")
+        if (
+            "source_provenance" in record
+            and _source_key(record["source_provenance"])[0] != key
+        ):
+            raise InvalidDatasetRootError("source exclusion identity mismatch")
+        exclusions[key] = record
+    known.update(exclusions)
     existing: set[str] = set()
     rows = []
     baseline_wrist_rotation_indices = []
@@ -205,8 +230,24 @@ def plan_logical_merge(
                 "source_original_task_sha256": original_task_hash,
             }
         )
+    # Current HF membership is authoritative. A key previously published but
+    # absent from the current baseline is a deletion, not a new local episode.
+    known.update(existing)
+    excluded_keys = known - existing
+    exclusions = {
+        key: exclusions.get(
+            key,
+            {
+                "source_run_key": key,
+                "reason": "deleted_from_hf_repository",
+                "observed_revision": baseline_revision,
+            },
+        )
+        for key in sorted(excluded_keys)
+    }
     append_indices = []
     duplicate_indices = []
+    excluded_indices = []
     incoming_seen: set[str] = set()
     for local_index, source in enumerate(incoming["provenance"]):
         source = _require_current_incoming_camera_provenance(source)
@@ -215,10 +256,14 @@ def plan_logical_merge(
         if key in incoming_seen:
             raise UnverifiableProvenanceError("incoming batch repeats a source run")
         incoming_seen.add(key)
+        if key in excluded_keys:
+            excluded_indices.append(local_index)
+            continue
         if key in existing:
             duplicate_indices.append(local_index)
             continue
         existing.add(key)
+        known.add(key)
         append_indices.append(local_index)
         rows.append(
             {
@@ -243,6 +288,8 @@ def plan_logical_merge(
         "incoming_frames": sum(incoming_lengths),
         "already_present": len(duplicate_indices),
         "duplicate_indices": duplicate_indices,
+        "excluded_count": len(excluded_indices),
+        "excluded_indices": excluded_indices,
         "to_append": len(append_indices),
         "append_indices": append_indices,
         "appended_frames": appended_frames,
@@ -251,7 +298,24 @@ def plan_logical_merge(
         "merged_episodes": len(rows),
         "merged_frames": old_frames + appended_frames,
         "provenance": rows,
+        "published_source_run_keys": sorted(known),
+        "excluded_source_runs": list(exclusions.values()),
     }
+
+
+def _validated_source_keys(value) -> set[str]:
+    if (
+        not isinstance(value, list)
+        or any(
+            not isinstance(key, str)
+            or len(key) != 64
+            or any(c not in "0123456789abcdef" for c in key)
+            for key in value
+        )
+        or len(value) != len(set(value))
+    ):
+        raise InvalidDatasetRootError("invalid published source-run key registry")
+    return set(value)
 
 
 def rebuild_logical_dataset(
@@ -297,6 +361,11 @@ def rebuild_logical_dataset(
     provenance.write_text(
         "".join(json.dumps(row, sort_keys=True) + "\n" for row in plan["provenance"])
     )
+    info_path = output / "meta" / "info.json"
+    info = json.loads(info_path.read_text())
+    info["published_source_run_keys"] = plan["published_source_run_keys"]
+    info["excluded_source_runs"] = plan["excluded_source_runs"]
+    info_path.write_text(json.dumps(info, indent=4, sort_keys=True) + "\n")
     _write_episode_tags(output, plan["provenance"])
     if (
         result["episodes"] != plan["merged_episodes"]

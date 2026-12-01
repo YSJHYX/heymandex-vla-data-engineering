@@ -405,6 +405,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"BASELINE={plan['baseline_episodes']}/{plan['baseline_frames']} "
                     f"INCOMING={plan['incoming_episodes']}/{plan['incoming_frames']} "
                     f"DUPLICATES={plan['already_present']} "
+                    f"EXCLUDED={plan.get('excluded_count', 0)} "
                     f"TO_APPEND={plan['to_append']} "
                     f"MERGED_TOTAL={plan['merged_episodes']}/{plan['merged_frames']}"
                 )

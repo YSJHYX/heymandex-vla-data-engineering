@@ -122,12 +122,34 @@ def publish_dataset(
                 work,
                 baseline_cache_dir=persistent_baseline_cache,
             )
+            baseline_info = (
+                json.loads((baseline / "meta/info.json").read_text())
+                if baseline
+                else {}
+            )
+            history_keys = None
+            if "published_source_run_keys" not in baseline_info:
+                history = hf_call(
+                    "source_history",
+                    {
+                        "repo_id": repo_id,
+                        "revision": state["sha"],
+                        "cache_dir": str(persistent_baseline_cache / "source_history"),
+                    },
+                    hf_python,
+                )
+                if history.get("resolved_sha") != state["sha"]:
+                    raise RemoteValidationError(
+                        "source history is not pinned to baseline"
+                    )
+                history_keys = history["source_run_keys"]
             plan = plan_logical_merge(
                 dataset_root,
                 baseline,
                 baseline_revision=state["sha"] if baseline else None,
                 source_export_fingerprint=source_export_fingerprint,
                 legacy_camera_baseline_revisions=legacy_camera_baseline_revisions,
+                historical_source_run_keys=history_keys,
             )
         except (
             RemoteNotEmptyError,
@@ -164,7 +186,14 @@ def publish_dataset(
                 "file_count": len(state["files"]),
             },
             "merge_plan": {
-                key: value for key, value in plan.items() if key != "provenance"
+                key: value
+                for key, value in plan.items()
+                if key
+                not in {
+                    "provenance",
+                    "published_source_run_keys",
+                    "excluded_source_runs",
+                }
             },
             "tasks": layout["tasks"],
             "fps": layout["fps"],

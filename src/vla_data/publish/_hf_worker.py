@@ -45,6 +45,10 @@ def dispatch(mode: str, request: dict) -> dict:
         return verify_files(request["repo_id"], request["revision"], request["files"])
     if mode == "dataset_summary":
         return dataset_summary(request["repo_id"], request["revision"])
+    if mode == "source_history":
+        return source_history(
+            request["repo_id"], request["revision"], request["cache_dir"]
+        )
     raise ValueError(f"unknown hf worker mode {mode!r}")
 
 
@@ -57,6 +61,95 @@ def whoami() -> dict:
         "account": info.get("name"),
         "account_type": info.get("type"),
         "token_role": token.get("role"),
+    }
+
+
+def source_history(repo_id: str, revision: str, cache_dir: str) -> dict:
+    """Bootstrap immutable source membership from metadata-only HF history.
+
+    A registry checkpoint bounds subsequent recovery to newer commits. Files
+    are cached by immutable SHA; videos and Parquet are never requested here.
+    """
+    from pathlib import Path
+
+    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    api = HfApi()
+    keys = set()
+    examined = 0
+    unidentified_legacy_rows = 0
+    for commit in api.list_repo_commits(
+        repo_id, repo_type="dataset", revision=revision
+    ):
+        examined += 1
+
+        def read(filename, commit_id=commit.commit_id):
+            try:
+                path = hf_hub_download(
+                    repo_id,
+                    filename,
+                    repo_type="dataset",
+                    revision=commit_id,
+                    cache_dir=cache_dir,
+                )
+                return Path(path).read_text()
+            except EntryNotFoundError:
+                return None
+
+        raw = read("meta/info.json")
+        info = json.loads(raw) if raw is not None else {}
+        checkpoint = info.get("published_source_run_keys")
+        if checkpoint is not None:
+            if not isinstance(checkpoint, list):
+                raise ValueError("invalid historical source registry")
+            keys.update(checkpoint)
+            break
+        raw = read("meta/source_provenance.jsonl")
+        if raw is not None:
+            for line in raw.splitlines():
+                if line.strip():
+                    row = json.loads(line)
+                    key = row.get("source_run_key")
+                    if key is None:
+                        # Legacy rows can only be reconstructed from complete,
+                        # recorded RAW identity; never access another PC's paths.
+                        import hashlib
+
+                        required = {
+                            "source_raw_sha256",
+                            "source_episode_id",
+                            "source_start_index",
+                            "source_end_index",
+                            "source_original_task_sha256",
+                        }
+                        if not required <= row.keys():
+                            # Pre-contract test artifacts have no immutable ID.
+                            # They must not break an otherwise valid current
+                            # dataset or be guessed into the deletion registry.
+                            unidentified_legacy_rows += 1
+                            continue
+                        identity = {
+                            name: row[name]
+                            for name in [
+                                "source_raw_sha256",
+                                "source_episode_id",
+                                "source_start_index",
+                                "source_end_index",
+                            ]
+                        }
+                        identity["task_instruction_sha256"] = row[
+                            "source_original_task_sha256"
+                        ]
+                        key = hashlib.sha256(
+                            json.dumps(identity, sort_keys=True).encode()
+                        ).hexdigest()
+                    keys.add(key)
+    return {
+        "resolved_sha": revision,
+        "source_run_keys": sorted(keys),
+        "commits_examined": examined,
+        "unidentified_legacy_rows": unidentified_legacy_rows,
     }
 
 

@@ -60,6 +60,8 @@ class FakeHub:
         self.calls.append(mode)
         if mode == "whoami":
             return {"account": "PPPPPilot", "token_role": "write"}
+        if mode == "source_history":
+            return {"resolved_sha": payload["revision"], "source_run_keys": []}
         if mode == "repo_state":
             if payload.get("revision"):
                 return {
@@ -245,7 +247,7 @@ def test_dry_run_performs_zero_upload(hf_dataset_root, hub) -> None:
     result = publish_dataset(hf_dataset_root, REPO, dry_run=True)
     assert result["action"] == "DRY_RUN"
     assert result["would_action"] == "NO_NEW_EPISODES"
-    assert hub.calls == ["repo_state", "download", "whoami"]
+    assert hub.calls == ["repo_state", "download", "source_history", "whoami"]
 
     parquet = hf_dataset_root / "data" / "chunk-000" / "episode_000000.parquet"
     parquet.write_bytes(b"different")
@@ -254,9 +256,11 @@ def test_dry_run_performs_zero_upload(hf_dataset_root, hub) -> None:
     assert hub.calls == [
         "repo_state",
         "download",
+        "source_history",
         "whoami",
         "repo_state",
         "download",
+        "source_history",
         "whoami",
     ]
 

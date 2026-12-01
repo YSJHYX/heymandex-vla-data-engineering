@@ -291,6 +291,8 @@ uv run --no-sync vla-data publish-hf \
 
 电机任务的句号规范化只发生在隔离的累计发布输出，不改 RAW、Curated 或本地 incoming 导出。`source_original_task_sha256` 和 `source_run_key` 始终依据采集原文；`task_instruction` / `task_instruction_sha256` 描述发布文本，`task_normalization` 记录规则、原文、发布文本及两者 SHA-256。已在 HF 补句号且保留原始哈希的历史行，会在下一次实际累计发布中补齐审计记录；重复上传旧无句号 batch 仍能去重。任务表、Parquet 的任务索引和统计同步更新，视频及 17D state/action 不随规范化改变。任意其它改写、伪造审计记录或来源去重键仍会阻断发布。
 
+HF 仓库中完成一致性删除后，数采端会将当前 HF 成员作为基准：已发布、现在缺失的来源 run 不会因旧本地批次重传而补回，其余重复来源继续去重，新来源正常追加。`meta/info.json` 中的 `published_source_run_keys` 保留历史成员，`excluded_source_runs` 记录剔除来源与原因；识别依据是不可变的来源键，不是会随删除变化的 episode 编号。同一 RAW 中其它 clean runs 不会一并剔除。旧仓库缺少成员记录时，仅从固定提交的 HF 历史元数据恢复（带 SHA 缓存，不下载历史视频），新发布会保存检查点。删除仍须同步处理 Parquet/视频、连续编号、来源行和统计；缺文件、损坏来源或不一致元数据仍然阻断。无需修改数采端 RAW 或重新导出旧批次，升级发布器并重启 UI 后照常使用 Dry Run/上传。
+
 AVP recorder 的 `episode_XXXXXX_media/metadata.json` 可携带独立的
 `episode_tags`：`failure_recovery` 表示“失败后恢复的数据”，`dagger` 表示
 “DAgger数据”。两者可同时存在，缺失标签的旧数据不会被推断为纠错数据。
