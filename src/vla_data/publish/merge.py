@@ -15,6 +15,7 @@ from vla_data.export.camera_transform import (
     has_current_camera_export_transform,
 )
 from vla_data.publish.local import InvalidDatasetRootError, validate_dataset_root
+from vla_data.publish.task_normalization import published_provenance
 
 WORKER = Path(__file__).with_name("_merge_worker.py")
 
@@ -103,10 +104,10 @@ def _source_key(row: dict) -> tuple[str, str, str, str]:
             original_task_hash = hashlib.sha256(instruction.encode()).hexdigest()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise UnverifiableProvenanceError("cannot verify original task") from exc
-    if original_task_hash != row["task_instruction_sha256"]:
-        raise UnverifiableProvenanceError(
-            "exported task differs from original instruction"
-        )
+    try:
+        published_provenance(row, original_task_hash)
+    except ValueError as exc:
+        raise UnverifiableProvenanceError(str(exc)) from exc
     if raw_kind is None:
         if not isinstance(curated, str):
             raise UnverifiableProvenanceError("source has no captured RAW kind")
@@ -138,7 +139,9 @@ def _source_key(row: dict) -> tuple[str, str, str, str]:
         "source_episode_id": row["source_episode_id"],
         "source_start_index": row["source_start_index"],
         "source_end_index": row["source_end_index"],
-        "task_instruction_sha256": row["task_instruction_sha256"],
+        # Retain the legacy identity field name and its original RAW-task hash.
+        # A publication label correction must not change deduplication keys.
+        "task_instruction_sha256": original_task_hash,
     }
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     stored = row.get("source_run_key")
@@ -188,6 +191,7 @@ def plan_logical_merge(
         if legacy_camera_contract:
             baseline_wrist_rotation_indices.append(merged_index)
         key, raw_hash, raw_kind, original_task_hash = _source_key(source)
+        source = published_provenance(source, original_task_hash)
         if key in existing:
             raise UnverifiableProvenanceError("baseline contains duplicate source runs")
         existing.add(key)
@@ -207,6 +211,7 @@ def plan_logical_merge(
     for local_index, source in enumerate(incoming["provenance"]):
         source = _require_current_incoming_camera_provenance(source)
         key, raw_hash, raw_kind, original_task_hash = _source_key(source)
+        source = published_provenance(source, original_task_hash)
         if key in incoming_seen:
             raise UnverifiableProvenanceError("incoming batch repeats a source run")
         incoming_seen.add(key)

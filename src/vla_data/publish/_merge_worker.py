@@ -28,6 +28,9 @@ from camera_transform import (
 )
 from writer_options import IMAGE_WRITER_THREADS
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from task_normalization import published_task
+
 CAMERAS = ("observation.images.head", "observation.images.wrist")
 VECTORS = ("observation.state", "action")
 
@@ -147,7 +150,7 @@ def _write_episodes(entries: list, root: Path, incoming) -> list[int]:
             episode_index,
             rotate_legacy_wrist=rotate_legacy_wrist,
         ):
-            writer.add_frame(frame)
+            writer.add_frame({**frame, "task": published_task(frame["task"])})
             count += 1
         require(count == length, "source episode length mismatch")
         writer.save_episode()
@@ -170,6 +173,65 @@ def _merged_task_table(baseline, partial) -> tuple[dict[int, int], list[str]]:
             appended.append(task)
         mapping[index] = lookup[task]
     return mapping, appended
+
+
+def _normalize_task_metadata(root: Path) -> set[int]:
+    """Normalize carried task labels and merge aliases without rewriting videos."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    def read(name):
+        return [
+            json.loads(line) for line in (root / "meta" / name).read_text().splitlines()
+        ]
+
+    def write(name, rows):
+        (root / "meta" / name).write_text(
+            "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)
+        )
+
+    old_tasks = read("tasks.jsonl")
+    tasks, lookup, mapping = [], {}, {}
+    for row in old_tasks:
+        task = published_task(row["task"])
+        if task not in lookup:
+            lookup[task] = len(tasks)
+            tasks.append({"task_index": len(tasks), "task": task})
+        mapping[row["task_index"]] = lookup[task]
+    if tasks == old_tasks:
+        return set()
+    rewritten = set()
+    stats = read("episodes_stats.jsonl")
+    info = json.loads((root / "meta" / "info.json").read_text())
+    for row in stats:
+        ep = row["episode_index"]
+        path = root / _data_relpath(ep, info["chunks_size"])
+        table = pq.read_table(path)
+        old = table["task_index"].to_pylist()
+        new = [mapping[index] for index in old]
+        if old != new:
+            field = table.schema.get_field_index("task_index")
+            table = table.set_column(
+                field,
+                table.schema.field(field),
+                pa.array(new, type=table.schema.field(field).type),
+            )
+            pq.write_table(table, path, compression="snappy")
+            row["stats"] = refresh_bookkeeping_stats(
+                row, {key: table[key].to_pylist() for key in BOOKKEEPING}
+            )["stats"]
+            rewritten.add(ep)
+    episodes = read("episodes.jsonl")
+    for row in episodes:
+        row["tasks"] = list(
+            dict.fromkeys(published_task(task) for task in row["tasks"])
+        )
+    info["total_tasks"] = len(tasks)
+    write("tasks.jsonl", tasks)
+    write("episodes.jsonl", episodes)
+    write("episodes_stats.jsonl", stats)
+    (root / "meta" / "info.json").write_text(json.dumps(info, indent=4, sort_keys=True))
+    return rewritten
 
 
 def _reindex_parquet(
@@ -477,6 +539,7 @@ def build(request: dict) -> dict:
         lengths, copied_indices = _write_incremental(
             baseline, incoming, expected, root, migration_indices
         )
+    normalized_parquets = _normalize_task_metadata(root)
     merged = load(str(root))
     require(merged.num_episodes == len(expected), "merged episode count")
     require(merged.num_frames == sum(lengths), "merged frame count")
@@ -510,7 +573,7 @@ def build(request: dict) -> dict:
             new = torch.stack(merged.hf_dataset.select(range(c, d))[key]).numpy()
             require(np.array_equal(old, new), f"merged {key} differs")
         old_tasks = [
-            source.meta.tasks[int(i)]
+            published_task(source.meta.tasks[int(i)])
             for i in source.hf_dataset.select(range(a, b))["task_index"]
         ]
         new_tasks = [
@@ -567,7 +630,8 @@ def build(request: dict) -> dict:
         "camera_transforms": CAMERA_EXPORT_TRANSFORMS,
         "baseline_wrist_rotation_indices": migration_indices,
         "migrated_baseline_episodes": len(migration_indices),
-        "byte_carried_episodes": len(copied_indices),
+        "byte_carried_episodes": len(copied_indices - normalized_parquets),
+        "task_normalized_parquet_episodes": sorted(normalized_parquets),
     }
 
 

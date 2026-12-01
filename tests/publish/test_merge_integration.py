@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -15,8 +16,13 @@ from tests.export.test_mainline import _tree
 from vla_data.export import export_lerobot
 from vla_data.export.camera_transform import camera_export_transform_contract
 from vla_data.publish import validate_dataset_root
-from vla_data.publish.merge import plan_logical_merge, rebuild_logical_dataset
+from vla_data.publish.merge import (
+    _source_key,
+    plan_logical_merge,
+    rebuild_logical_dataset,
+)
 from vla_data.publish.publisher import _official_reload
+from vla_data.publish.task_normalization import ORIGINAL, PUBLISHED, RULE, task_hash
 
 # The shared curated fixture uses flat frames whose 180-degree rotation is
 # pixel-identical, so migration regressions replace them with asymmetric
@@ -82,6 +88,116 @@ def _decode_anchors(interpreter: str, specs) -> list[dict]:
         )
     lines = [line for line in completed.stdout.strip().splitlines() if line.strip()]
     return json.loads(lines[-1])
+
+
+@pytest.mark.parametrize("corrected_baseline", [False, True])
+def test_motor_punctuation_publication_preserves_sources_and_deduplication(
+    curated_v1_episode, tmp_path, corrected_baseline
+):
+    interpreter = os.environ.get("VLA_LEROBOT_PYTHON")
+    if not interpreter:
+        pytest.skip("set VLA_LEROBOT_PYTHON for official v2.1 merge integration")
+    datasets = []
+    for label in ["old", "new"]:
+        curated, quality, _ = _tree(curated_v1_episode, tmp_path / label, count=1)
+        for ep in curated.iterdir():
+            metadata_path = ep / "metadata.json"
+            metadata = json.loads(metadata_path.read_text())
+            raw = ep / "identity.npz"
+            raw.write_bytes(label.encode())
+            metadata.update(language_instruction=ORIGINAL, source_episode_path=str(raw))
+            metadata_path.write_text(json.dumps(metadata))
+        output = tmp_path / (label + "_export")
+        assert (
+            export_lerobot(
+                None,
+                output,
+                curated_root=curated,
+                quality_root=quality,
+                lerobot_python=interpreter,
+            )["status"]
+            == "BUILT"
+        )
+        datasets.append(output / "train")
+    baseline, incoming = datasets
+    read_rows = lambda p: [json.loads(line) for line in p.read_text().splitlines()]
+    baseline_rows = read_rows(baseline / "meta/source_provenance.jsonl")
+    old_keys = []
+    for row in baseline_rows:
+        key, raw_hash, kind, original_hash = _source_key(row)
+        old_keys.append(key)
+        row.update(
+            source_run_key=key,
+            source_raw_sha256=raw_hash,
+            source_raw_kind=kind,
+            source_original_task_sha256=original_hash,
+        )
+        if corrected_baseline:
+            row.update(
+                task_instruction=PUBLISHED, task_instruction_sha256=task_hash(PUBLISHED)
+            )
+    (baseline / "meta/source_provenance.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in baseline_rows)
+    )
+    if corrected_baseline:
+        for name in ["tasks.jsonl", "episodes.jsonl"]:
+            p = baseline / "meta" / name
+            p.write_text(p.read_text().replace(ORIGINAL + '"', PUBLISHED + '"'))
+    original_files = {
+        p: hashlib.sha256(p.read_bytes()).hexdigest()
+        for dataset in datasets
+        for p in dataset.rglob("*")
+        if p.is_file()
+    }
+    plan = plan_logical_merge(
+        incoming,
+        baseline,
+        baseline_revision="a" * 40,
+        source_export_fingerprint="b" * 64,
+    )
+    rebuilt = tmp_path / "rebuilt_motor"
+    evidence = rebuild_logical_dataset(
+        incoming, baseline, plan, rebuilt, lerobot_python=interpreter
+    )
+    assert evidence["tasks"] == [PUBLISHED]
+    assert evidence["task_normalized_parquet_episodes"] == (
+        []
+        if corrected_baseline
+        else list(range(len(old_keys), len(plan["provenance"])))
+    )
+    rows = read_rows(rebuilt / "meta/source_provenance.jsonl")
+    assert [r["source_run_key"] for r in rows[: len(old_keys)]] == old_keys
+    assert all(r["task_instruction"] == PUBLISHED for r in rows)
+    assert all(r["task_normalization"]["rule"] == RULE for r in rows)
+    assert all(_source_key(r)[0] == r["source_run_key"] for r in rows)
+    assert json.loads((rebuilt / "meta/info.json").read_text())["total_tasks"] == 1
+    assert all(
+        r["tasks"] == [PUBLISHED] for r in read_rows(rebuilt / "meta/episodes.jsonl")
+    )
+    for row in read_rows(rebuilt / "meta/episodes_stats.jsonl"):
+        assert row["stats"]["task_index"]["min"] == [0]
+        assert row["stats"]["task_index"]["max"] == [0]
+    duplicate = plan_logical_merge(
+        incoming,
+        rebuilt,
+        baseline_revision="c" * 40,
+        source_export_fingerprint="b" * 64,
+    )
+    assert duplicate["to_append"] == 0
+    assert duplicate["already_present"] == len(plan["append_indices"])
+    for p in (baseline / "videos").rglob("*.mp4"):
+        assert p.read_bytes() == (rebuilt / p.relative_to(baseline)).read_bytes()
+    assert all(
+        hashlib.sha256(p.read_bytes()).hexdigest() == digest
+        for p, digest in original_files.items()
+    )
+    reload = _official_reload(
+        local_root=str(rebuilt),
+        remote_root=str(rebuilt),
+        lerobot_python=interpreter,
+        expected_tasks=[PUBLISHED],
+    )
+    assert reload["reload_pass"], reload["errors"]
 
 
 def test_official_logical_rebuild_preserves_chunk_zero_episodes(

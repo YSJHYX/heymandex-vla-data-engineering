@@ -48,7 +48,7 @@ RAW 保持不变。只有 D2 物理/因果有效且 D3 clean 的连续区间才�
 | `observation.images.wrist` | RGB 视频，来自 RAW 相机角色 `right_wrist` |
 | `task` | 采集时的原始 `language_instruction` |
 
-语言必须逐字保持：`RAW language_instruction = D2 language_instruction = LeRobot task = HF task`。不 lowercase、不 trim、不 paraphrase，也不经过 D4/D5 改写；来源追踪保存原文及其 UTF-8 SHA-256。命令不能冒充测量状态，Hub 数据中也没有面向模型的 32D padding。
+RAW、D2 和本地 LeRobot 导出的语言必须逐字保持，不 lowercase、不 trim、不 paraphrase，也不经过 D4/D5 改写。HF 累计发布仅有一个明确例外：`motor_placing_terminal_period_v1` 将完全匹配的 `Place the motor into the fixture` 发布为 `Place the motor into the fixture.`。其它文本保持原样；命令不能冒充测量状态，Hub 数据中也没有面向模型的 32D padding。
 
 一个 LeRobot episode 是**一条连续的 clean physical rollout**。D2 boundary 或 D3 `False` 都会切断 trajectory。例如 `[0,100)` clean、`[100,120)` invalid、`[120,300)` clean，应导出两个 episode：`[0,100)` 和 `[120,300)`，绝不拼成 `[0,300)`。
 
@@ -288,6 +288,8 @@ uv run --no-sync vla-data publish-hf \
 同一个 task 可以跨许多独立 episode，重置边界不会因 task 相同而消失。日常例子：Day 1 有 100 episodes，Day 2 新增 50 后 latest 有 150，Day 3 再增 80 后 latest 有 230；旧 episode 不被覆盖。
 
 重复上传同一 batch：`DUPLICATES=N`、`TO_APPEND=0`、`NO_NEW_EPISODES`，不产生新 commit。部分重叠例如 remote 10 episodes、incoming 4（其中 2 已有），结果是 2 duplicates、2 append、12 total。publisher 对已在远端的来源 run 自动去重；incoming 自身重复来源 run 则拒绝，避免含糊数据。
+
+电机任务的句号规范化只发生在隔离的累计发布输出，不改 RAW、Curated 或本地 incoming 导出。`source_original_task_sha256` 和 `source_run_key` 始终依据采集原文；`task_instruction` / `task_instruction_sha256` 描述发布文本，`task_normalization` 记录规则、原文、发布文本及两者 SHA-256。已在 HF 补句号且保留原始哈希的历史行，会在下一次实际累计发布中补齐审计记录；重复上传旧无句号 batch 仍能去重。任务表、Parquet 的任务索引和统计同步更新，视频及 17D state/action 不随规范化改变。任意其它改写、伪造审计记录或来源去重键仍会阻断发布。
 
 AVP recorder 的 `episode_XXXXXX_media/metadata.json` 可携带独立的
 `episode_tags`：`failure_recovery` 表示“失败后恢复的数据”，`dagger` 表示
