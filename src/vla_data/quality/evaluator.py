@@ -26,6 +26,9 @@ from vla_data.quality.trajectory import ActivityConfig, evaluate_trajectory
 from vla_data.quality.visual import VisualQualityConfig, evaluate_visual
 from vla_data.validation.curated_v1 import validate_curated_episode
 
+# Count Curated rows entering D3, not deduplicated camera images or clean runs.
+MIN_EPISODE_FRAMES = 300
+
 
 @dataclass(frozen=True)
 class QualityConfig:
@@ -41,6 +44,7 @@ class QualityEvaluationResult:
     status: str
     transition_count: int
     clean_transition_count: int
+    exclusion_reasons: tuple[str, ...] = ()
 
 
 def evaluate_curated_episode(
@@ -53,6 +57,31 @@ def evaluate_curated_episode(
 
     selected_config = config or QualityConfig()
     episode = CuratedEpisode.load(episode_dir)
+    if episode.transition_count < MIN_EPISODE_FRAMES:
+        reason = (
+            f"EPISODE_TOO_SHORT: {episode.transition_count} frames; "
+            f"minimum required is {MIN_EPISODE_FRAMES} frames (10 seconds at 30 FPS)"
+        )
+        # Reject before metric calculation or RGB decoding. Empty metric maps
+        # mean not evaluated; they must not be reported as measured zeroes.
+        return _write_evaluation(
+            episode,
+            output_dir,
+            selected_config,
+            status="REJECT",
+            keep=np.zeros(episode.transition_count, dtype=bool),
+            details={
+                "causal_valid_transition_count": episode.transition_count,
+                "temporal": {},
+                "temporal_flag_counts": {},
+                "trajectory": {},
+                "visual": {},
+                "activity": {},
+                "warnings": [],
+                "exclusion_reasons": [reason],
+                "d2_validation": {"quality": "NOT_RUN", "errors": [], "warnings": []},
+            },
+        )
     d2_validation = validate_curated_episode(episode)
     cleaning_report = _load_cleaning_report(episode.episode_dir)
 
@@ -121,6 +150,43 @@ def evaluate_curated_episode(
     else:
         status = "ACCEPT"
 
+    return _write_evaluation(
+        episode,
+        output_dir,
+        selected_config,
+        status=status,
+        keep=keep,
+        details={
+            "causal_valid_transition_count": int(
+                cleaning_report.get("accepted_count", episode.transition_count)
+            ),
+            "temporal": temporal.metrics,
+            "temporal_flag_counts": temporal.flag_counts,
+            "trajectory": trajectory,
+            "visual": visual_report,
+            "activity": activity,
+            "warnings": warnings,
+            "exclusion_reasons": exclusion_reasons,
+            "d2_validation": {
+                "quality": d2_validation.quality,
+                "errors": list(d2_validation.errors),
+                "warnings": list(d2_validation.warnings),
+            },
+        },
+    )
+
+
+def _write_evaluation(
+    episode: CuratedEpisode,
+    output_dir: str | Path,
+    config: QualityConfig,
+    *,
+    status: str,
+    keep: np.ndarray,
+    details: dict[str, object],
+) -> QualityEvaluationResult:
+    """Persist the same report/mask envelope for evaluated and short episodes."""
+
     keep.setflags(write=False)
     action_ts = np.asarray(episode.trajectory["action_timestamp_ns"], dtype=np.int64)
     timeline_span_s = (
@@ -139,29 +205,16 @@ def evaluate_curated_episode(
         "episode_id": str(episode.metadata["episode_id"]),
         "status": status,
         "transition_count": episode.transition_count,
-        "causal_valid_transition_count": int(
-            cleaning_report.get("accepted_count", episode.transition_count)
-        ),
         "clean_transition_count": int(np.count_nonzero(keep)),
         "duration_s": duration_s,
         "timeline_span_s": timeline_span_s,
-        "temporal": temporal.metrics,
-        "temporal_flag_counts": temporal.flag_counts,
-        "trajectory": trajectory,
-        "visual": visual_report,
-        "activity": activity,
-        "warnings": warnings,
-        "exclusion_reasons": exclusion_reasons,
-        "d2_validation": {
-            "quality": d2_validation.quality,
-            "errors": list(d2_validation.errors),
-            "warnings": list(d2_validation.warnings),
-        },
         "config": {
-            "temporal": asdict(selected_config.temporal),
-            "visual": asdict(selected_config.visual),
-            "activity": asdict(selected_config.activity),
+            "min_episode_frames": MIN_EPISODE_FRAMES,
+            "temporal": asdict(config.temporal),
+            "visual": asdict(config.visual),
+            "activity": asdict(config.activity),
         },
+        **details,
         "source_provenance": {
             "hardware_execution": episode.metadata.get("hardware_execution"),
             "source_dataset_status": episode.metadata.get("source_dataset_status"),
@@ -177,6 +230,7 @@ def evaluate_curated_episode(
         status=status,
         transition_count=episode.transition_count,
         clean_transition_count=int(np.count_nonzero(keep)),
+        exclusion_reasons=tuple(details["exclusion_reasons"]),
     )
 
 
@@ -212,6 +266,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "episode":
         result = evaluate_curated_episode(args.episode_dir, args.output_dir)
         print(result.report_path)
+        if result.status == "REJECT":
+            for reason in result.exclusion_reasons:
+                print(reason)
     else:
         print(aggregate_quality_reports(args.report_paths, args.output_path))
     return 0

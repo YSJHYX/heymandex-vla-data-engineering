@@ -71,7 +71,20 @@ def test_synthetic_end_to_end_cli(raw_dataset_factory, tmp_path) -> None:
     assert result.returncode == 0, result.stderr
     assert "episode_000000" in result.stdout
     assert "episode_000001" in result.stdout
+    assert result.stdout.count("EPISODE_TOO_SHORT: 2 frames") == 2
+    assert "minimum required is 300 frames" in result.stdout
     assert (work / "quality" / "dataset_quality_summary.json").is_file()
+
+    resumed = _run(
+        "quality",
+        "--input-root",
+        work / "curated",
+        "--output-root",
+        work / "quality",
+    )
+    assert resumed.returncode == 0, resumed.stderr
+    assert "SKIPPED" in resumed.stdout
+    assert resumed.stdout.count("EPISODE_TOO_SHORT: 2 frames") == 2
 
 
 def test_cli_run_dry_run_reports_plan_without_artifacts(

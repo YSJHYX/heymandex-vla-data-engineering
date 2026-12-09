@@ -24,6 +24,7 @@ from vla_data.ui.reasons import translate_reason
         ("INVALID_STATE_DIMENSION", "状态向量维度不符合要求"),
         ("INVALID_ACTION_DIMENSION", "动作向量维度不符合要求"),
         ("SYNTHETIC_SOURCE", "当前数据属于测试或合成数据"),
+        ("EPISODE_TOO_SHORT", "Episode 少于 300 帧（30 FPS 下为 10 秒），已拒绝"),
     ],
 )
 def test_operator_reason_aliases(code: str, summary: str) -> None:

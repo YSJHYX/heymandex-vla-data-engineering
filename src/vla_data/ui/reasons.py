@@ -59,6 +59,7 @@ REASONS = {
     "RGB_CONVERSION_FAILURE": "相机图像 RGB 转换失败",
     "UNEXPECTED_RESOLUTION": "相机图像分辨率不符合要求",
     "QUALITY_INVALID": "部分数据未通过质量检查",
+    "EPISODE_TOO_SHORT": "Episode 少于 300 帧（30 FPS 下为 10 秒），已拒绝",
     "EXCLUDE_FROM_EXPERT_TRAINING": "当前 Episode 不适合作为专家训练示范",
     # Export and manifest eligibility diagnostics.
     "D2_INVALID": "物理数据检查未通过",

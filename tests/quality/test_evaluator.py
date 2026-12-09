@@ -4,6 +4,7 @@ import hashlib
 import json
 
 import numpy as np
+import pytest
 
 from vla_data.cleaning.build_curated_v1 import build_curated_v1
 from vla_data.quality.evaluator import (
@@ -14,6 +15,8 @@ from vla_data.quality.evaluator import (
 from vla_data.quality.report import aggregate_quality_reports
 from vla_data.quality.temporal import TemporalQualityConfig
 from vla_data.quality.visual import VisualQualityConfig
+
+pytestmark = pytest.mark.usefixtures("tiny_quality_episodes")
 
 
 def _digest(path) -> str:

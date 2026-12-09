@@ -144,6 +144,12 @@ uv run --no-sync vla-data build-curated \
 
 输入：`$CURATED_ROOT`。输出：`$QUALITY_ROOT`。
 
+长度硬门槛：每条 Episode 以 D2 清洗后进入 D3 的 transition 行数作为帧数；少于
+300 帧（30 FPS 下为 10 秒）直接 `REJECT`，clean mask 全部置为 `False`。
+`quality_report.json` 的 `exclusion_reasons` 和 CLI 输出包含 `EPISODE_TOO_SHORT`、
+实际帧数及最低要求；恰好 300 帧继续正常质量检查。
+复用结果时，历史短 Episode 的旧质量结果会自动重新评估，应用该门槛。
+
 运行命令：
 
 ```bash

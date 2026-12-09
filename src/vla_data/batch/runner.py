@@ -32,7 +32,7 @@ from vla_data.cleaning.intervention import (
 )
 from vla_data.contracts.curated_v1 import CURATED_SCHEMA_NAME, CURATED_SCHEMA_VERSION
 from vla_data.io.curated_episode import CuratedEpisode
-from vla_data.quality.evaluator import evaluate_episode
+from vla_data.quality.evaluator import MIN_EPISODE_FRAMES, evaluate_episode
 from vla_data.quality.report import (
     QUALITY_SCHEMA_NAME,
     QUALITY_SCHEMA_VERSION,
@@ -275,17 +275,17 @@ def quality_dataset(
             and completed is not None
             and _curated_is_complete(item.episode_path)
         ):
-            outcome, count = completed
+            outcome, count, clean_count, reason = completed
             return EpisodeResult(
                 item.episode_id,
                 "SKIPPED",
                 "quality",
                 str(item.episode_path),
                 str(target),
-                "existing D3 quality artifacts are complete and valid",
+                reason or "existing D3 quality artifacts are complete and valid",
                 outcome=outcome,
                 transitions_total=count,
-                transitions_valid=count,
+                transitions_valid=clean_count,
             )
         if dry_run:
             return EpisodeResult(
@@ -309,6 +309,7 @@ def quality_dataset(
                 "quality",
                 str(item.episode_path),
                 str(target),
+                "; ".join(result.exclusion_reasons),
                 outcome=result.status,
                 transitions_total=result.transition_count,
                 transitions_valid=result.clean_transition_count,
@@ -591,7 +592,9 @@ def _build_intervention_stats(
     return {**totals, "runs_by_origin": counts}
 
 
-def _quality_completion(path: Path, episode_id: str) -> tuple[str, int] | None:
+def _quality_completion(
+    path: Path, episode_id: str
+) -> tuple[str, int, int, str] | None:
     report_path = path / "quality_report.json"
     mask_path = path / "quality_mask.npy"
     if not report_path.is_file() or not mask_path.is_file():
@@ -601,6 +604,9 @@ def _quality_completion(path: Path, episode_id: str) -> tuple[str, int] | None:
             report = json.load(stream)
         mask = np.load(mask_path, allow_pickle=False)
         count = int(report["transition_count"])
+        clean_count = int(report["clean_transition_count"])
+        reasons = report.get("exclusion_reasons", [])
+        config = dict(report.get("config", {}))
     except (OSError, ValueError, TypeError, KeyError):
         return None
     status = str(report.get("status"))
@@ -611,9 +617,20 @@ def _quality_completion(path: Path, episode_id: str) -> tuple[str, int] | None:
         or status not in QUALITY_STATUSES
         or mask.dtype != np.dtype(bool)
         or mask.shape != (count,)
+        or clean_count != int(np.count_nonzero(mask))
+        or not isinstance(reasons, list)
+        or not all(isinstance(reason, str) for reason in reasons)
     ):
         return None
-    return status, count
+    # Re-evaluate historical short episodes so resume cannot bypass the gate.
+    if count < MIN_EPISODE_FRAMES and (
+        config.get("min_episode_frames") != MIN_EPISODE_FRAMES
+        or status != "REJECT"
+        or clean_count != 0
+        or not any(reason.startswith("EPISODE_TOO_SHORT:") for reason in reasons)
+    ):
+        return None
+    return status, count, clean_count, "; ".join(reasons)
 
 
 def _previous_results(

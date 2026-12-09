@@ -25,6 +25,17 @@ from vla_data.morphology.rm65_sg100 import (
 
 
 @pytest.fixture
+def tiny_quality_episodes(monkeypatch):
+    """Isolate other quality gates/consumers using the existing two-row fixture.
+
+    The production 300-frame gate is exercised without this override in
+    quality/test_episode_length.py and the end-to-end CLI tests.
+    """
+    monkeypatch.setattr("vla_data.quality.evaluator.MIN_EPISODE_FRAMES", 2)
+    monkeypatch.setattr("vla_data.batch.runner.MIN_EPISODE_FRAMES", 2)
+
+
+@pytest.fixture
 def raw_dataset_factory(synthetic_raw_episode):
     """Clone the tiny RAW fixture under canonical dataset episode IDs."""
 

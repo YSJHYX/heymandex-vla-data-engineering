@@ -155,7 +155,7 @@ def test_unified_pipeline_dry_run_projects_planned_episodes(
 
 
 def test_unified_pipeline_delegates_all_stages_and_preserves_diagnostic_status(
-    raw_dataset_factory, tmp_path
+    raw_dataset_factory, tmp_path, tiny_quality_episodes
 ) -> None:
     raw = raw_dataset_factory(tmp_path / "raw", (0, 1))
     work = tmp_path / "processed"
@@ -177,7 +177,7 @@ def test_unified_pipeline_delegates_all_stages_and_preserves_diagnostic_status(
 
 
 def test_mini_dataset_covers_valid_warning_diagnostic_and_malformed(
-    raw_dataset_factory, synthetic_raw_episode, tmp_path
+    raw_dataset_factory, synthetic_raw_episode, tmp_path, tiny_quality_episodes
 ) -> None:
     raw = raw_dataset_factory(tmp_path / "raw", (0, 1, 2))
     warning_path = raw / "episode_000001.npz"

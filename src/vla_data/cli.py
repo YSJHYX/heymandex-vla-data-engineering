@@ -707,7 +707,7 @@ def _print_result(result: DatasetRunResult, *, verbose: bool) -> None:
     total = len(result.results)
     for index, item in enumerate(result.results, start=1):
         print(f"[{index}/{total}] {item.episode_id}  {item.status}")
-        if verbose and item.message:
+        if item.message and (verbose or item.outcome == "REJECT"):
             print(f"  {item.message}")
     print(f"Stage      {result.stage}")
     print(f"Total      {total}")

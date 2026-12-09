@@ -67,7 +67,9 @@ def fake_curated_episode(tmp_path):
 
 
 @pytest.fixture
-def annotated_tree(raw_dataset_factory, synthetic_raw_episode, tmp_path):
+def annotated_tree(
+    raw_dataset_factory, synthetic_raw_episode, tmp_path, tiny_quality_episodes
+):
     """A synthetic curated+quality tree: ACCEPT, ACCEPT_WITH_WARNING, EXCLUDED.
 
     Episode outcomes after D3 evaluation:

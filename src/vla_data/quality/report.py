@@ -110,7 +110,13 @@ def aggregate_quality_reports(
             for role, metrics in visual_metrics.items()
         },
         "active_joint_distributions": {
-            name: summary([int(dict(r["activity"])[name]) for r in reports])
+            name: summary(
+                [
+                    int(dict(r["activity"])[name])
+                    for r in reports
+                    if name in dict(r.get("activity", {}))
+                ]
+            )
             for name in (
                 "active_joint_count",
                 "state_active_joint_count",

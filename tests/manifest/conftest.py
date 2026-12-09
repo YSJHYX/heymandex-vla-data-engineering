@@ -10,7 +10,7 @@ from vla_data.verification import VerificationPolicy, review_episode, verify_ann
 
 
 @pytest.fixture
-def manifest_tree(raw_dataset_factory, tmp_path):
+def manifest_tree(raw_dataset_factory, tmp_path, tiny_quality_episodes):
     def factory(count=1, status="HUMAN_VERIFIED"):
         raw = raw_dataset_factory(tmp_path / "raw", tuple(range(count)))
         curated, quality, annotation = (

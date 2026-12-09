@@ -104,7 +104,9 @@ def test_readiness_summary_is_warning_but_task_instruction_is_required(
     assert report.warnings
 
 
-def test_partial_d3_rgb_failure_preserves_clean_rows(synthetic_raw_episode, tmp_path):
+def test_partial_d3_rgb_failure_preserves_clean_rows(
+    synthetic_raw_episode, tmp_path, tiny_quality_episodes
+):
     from vla_data.quality.evaluator import evaluate_episode
 
     raw = RawEpisode.load(synthetic_raw_episode)
