@@ -12,6 +12,8 @@ from vla_data.publish.local import validate_repo_id
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 DATASET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 EPISODE_ID = re.compile(r"^episode_[0-9]{6}$")
+# "standard" takes task demonstrations, "dagger" real-robot DAgger takeovers; never both.
+HF_TARGET_KINDS = ("standard", "dagger")
 
 
 def inside(path: Path, roots: tuple[Path, ...]) -> bool:
@@ -27,6 +29,7 @@ class HFTarget:
     label: str
     dataset_name: str
     repo_id: str
+    kind: str = "standard"
 
 
 @dataclass(frozen=True)
@@ -60,12 +63,37 @@ class UIConfig:
     host: str
     port: int
     run_overrides: dict[str, dict]
+    # The mask-preserving AVP curator of a real-robot DAgger batch; unset, the UI takes none.
+    avp_python: Path | None = None
+    avp_root: Path | None = None
 
     def hf_target_repo_ids(self) -> tuple[str, ...]:
         return tuple(target.repo_id for target in self.hf_targets)
 
     def is_allowed_hf_repo(self, repo_id: object) -> bool:
         return isinstance(repo_id, str) and repo_id in self.hf_target_repo_ids()
+
+    def hf_target(self, repo_id: object) -> HFTarget | None:
+        if not isinstance(repo_id, str):
+            return None
+        return next(
+            (target for target in self.hf_targets if target.repo_id == repo_id), None
+        )
+
+    def dagger_ready(self) -> tuple[bool, str]:
+        """Whether real-robot DAgger batches can be cleaned here, and otherwise why not."""
+
+        if self.avp_python is None or self.avp_root is None:
+            return (
+                False,
+                "未配置 AVP curator（ui.toml 的 avp_python 与 avp_root），不能处理真机 DAgger 数据",
+            )
+        if not self.avp_python.is_file() or not self.avp_root.is_dir():
+            return (
+                False,
+                "AVP curator 的 avp_python 或 avp_root 路径不存在，不能处理真机 DAgger 数据",
+            )
+        return True, ""
 
     def run(self, name: str) -> RunPaths:
         if not RUN_NAME.fullmatch(name) or name in {".", ".."}:
@@ -145,6 +173,7 @@ def _load_hf_targets(value: dict) -> tuple[HFTarget, ...]:
         label = str(entry.get("label", "")).strip()
         dataset_name = str(entry.get("dataset_name", "")).strip()
         repo_id = str(entry.get("repo_id", "")).strip()
+        kind = str(entry.get("kind", "standard")).strip()
         if not target_id or not RUN_NAME.fullmatch(target_id):
             raise ValueError(
                 "HF 目标 id 不能为空且只能包含字母、数字、点、下划线或连字符"
@@ -152,13 +181,15 @@ def _load_hf_targets(value: dict) -> tuple[HFTarget, ...]:
         if not label or not dataset_name:
             raise ValueError(f"HF 目标 {target_id} 缺少 label 或 dataset_name")
         validate_repo_id(repo_id)
+        if kind not in HF_TARGET_KINDS:
+            raise ValueError(f"HF 目标 {target_id} 的 kind 只能是 standard 或 dagger")
         if target_id in seen_ids:
             raise ValueError(f"HF 目标 id 重复：{target_id}")
         if repo_id in seen_repos:
             raise ValueError(f"HF 目标 repo_id 重复：{repo_id}")
         seen_ids.add(target_id)
         seen_repos.add(repo_id)
-        targets.append(HFTarget(target_id, label, dataset_name, repo_id))
+        targets.append(HFTarget(target_id, label, dataset_name, repo_id, kind))
     default_target = str(value.get("default_hf_target", "")).strip()
     if default_target not in seen_ids:
         raise ValueError("default_hf_target 必须是已配置的 HF 目标 id")
@@ -188,6 +219,17 @@ def load_config(path: str | Path) -> UIConfig:
     for name in value.get("run_overrides", {}):
         if not RUN_NAME.fullmatch(name):
             raise ValueError("无效的 Run 配置名称")
+    # The interpreter path keeps its venv symlink; only the repository root is resolved.
+    avp_python = (
+        Path(value["avp_python"]).expanduser().absolute()
+        if value.get("avp_python")
+        else None
+    )
+    avp_root = (
+        Path(value["avp_root"]).expanduser().resolve()
+        if value.get("avp_root")
+        else None
+    )
     return UIConfig(
         roots,
         raw_roots,
@@ -203,4 +245,6 @@ def load_config(path: str | Path) -> UIConfig:
         host,
         port,
         value.get("run_overrides", {}),
+        avp_python,
+        avp_root,
     )

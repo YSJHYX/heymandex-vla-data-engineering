@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -32,7 +33,12 @@ from vla_data.cleaning.intervention import (
 )
 from vla_data.contracts.curated_v1 import CURATED_SCHEMA_NAME, CURATED_SCHEMA_VERSION
 from vla_data.io.curated_episode import CuratedEpisode
-from vla_data.quality.evaluator import MIN_EPISODE_FRAMES, evaluate_episode
+from vla_data.quality.evaluator import (
+    HAND_ONLY_CONTRACT,
+    MIN_EPISODE_FRAMES,
+    evaluate_episode,
+    minimum_episode_frames,
+)
 from vla_data.quality.report import (
     QUALITY_SCHEMA_NAME,
     QUALITY_SCHEMA_VERSION,
@@ -45,6 +51,10 @@ class BatchConfigurationError(ValueError):
     """Invalid global input or runner configuration."""
 
 
+CURATOR_TIMEOUT_S = 1800
+CURATOR_MODULE = "sg100_teleop.data_collection.build_curated_episode"
+
+
 def build_curated_dataset(
     input_root: str | Path,
     output_root: str | Path,
@@ -54,11 +64,21 @@ def build_curated_dataset(
     force: bool = False,
     dry_run: bool = False,
     expert_exclude: Iterable[str] = (),
+    dagger: bool = False,
+    avp_python: str | Path | None = None,
+    avp_root: str | Path | None = None,
 ) -> DatasetRunResult:
-    """Discover RAW episodes and invoke the existing D2 builder independently."""
+    """Discover RAW episodes and invoke the existing D2 builder independently.
+
+    A real-robot DAgger batch (``dagger``) takes hand-only takeover episodes only. Their expert
+    masks are kept by the AVP curator, which runs in its own interpreter (``avp_python``,
+    ``avp_root``) per episode; the unmasked D2 builder refuses them. A normal batch is unchanged
+    and refuses them too.
+    """
 
     started = time.monotonic()
     _validate_workers(workers)
+    curator = _curator(dagger, avp_python, avp_root)
     excluded = {canonical_episode_id(value) for value in expert_exclude}
     discovery = discover_raw_episodes(input_root, episode=episode)
     root = Path(output_root).resolve()
@@ -69,10 +89,19 @@ def build_curated_dataset(
 
     def process(item: RawEpisodeInput) -> EpisodeResult:
         target = root / item.episode_id
+        if dagger != _is_hand_only(item.media_path):
+            return _failed(
+                item.episode_id,
+                "build",
+                item.raw_path,
+                target,
+                ValueError(_contract_message(dagger)),
+            )
         if (
             not force
             and _curated_is_complete(target)
             and _intervention_source_matches(item.media_path, target)
+            and _curated_is_hand_only(target) == dagger
         ):
             count = CuratedEpisode.load(target).transition_count
             return EpisodeResult(
@@ -98,17 +127,21 @@ def build_curated_dataset(
             tempfile.mkdtemp(prefix=f".{item.episode_id}.build-", dir=root)
         )
         try:
-            status = (
-                "EXCLUDE_FROM_EXPERT_TRAINING"
-                if item.episode_id in excluded
-                else "REVIEW_REQUIRED"
-            )
-            built = build_curated_v1(
-                item.raw_path,
-                temporary_root,
-                media_root=item.media_path,
-                expert_training_status=status,
-            )
+            if dagger:
+                _run_curator(curator, item.raw_path, temporary_root)
+                built = temporary_root / item.episode_id
+            else:
+                status = (
+                    "EXCLUDE_FROM_EXPERT_TRAINING"
+                    if item.episode_id in excluded
+                    else "REVIEW_REQUIRED"
+                )
+                built = build_curated_v1(
+                    item.raw_path,
+                    temporary_root,
+                    media_root=item.media_path,
+                    expert_training_status=status,
+                )
             validation = validate_curated_episode(CuratedEpisode.load(built))
             if not validation.passed:
                 raise ValueError("; ".join(validation.errors))
@@ -133,15 +166,148 @@ def build_curated_dataset(
     )
     summary = build_summary("build", results, discovery.issues)
     if not dry_run:
-        summary["intervention_stats"] = _build_intervention_stats(
-            results, discovery.episodes
-        )
+        if dagger:
+            summary["dagger_stats"] = _dagger_stats(results)
+        else:
+            summary["intervention_stats"] = _build_intervention_stats(
+                results, discovery.episodes
+            )
     summary_path = None
     if not dry_run:
         summary_path = write_summary(root / "dataset_build_summary.json", summary)
     return DatasetRunResult(
         "build", results, summary, summary_path, time.monotonic() - started
     )
+
+
+def _curator(
+    dagger: bool, avp_python: str | Path | None, avp_root: str | Path | None
+) -> dict | None:
+    """The AVP curator command of a DAgger batch; nothing to run for a normal batch."""
+
+    if not dagger:
+        return None
+    # The venv symlink path is essential: resolving it loses the virtual environment.
+    python = Path(avp_python or "").expanduser().absolute()
+    root = Path(avp_root or "").expanduser().resolve()
+    if not python.is_file() or not root.is_dir():
+        raise BatchConfigurationError(
+            "a DAgger batch needs the AVP curator: avp_python and avp_root"
+        )
+    environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    environment["PYTHONPATH"] = os.pathsep.join(
+        value for value in (str(root), os.environ.get("PYTHONPATH")) if value
+    )
+    probe = subprocess.run(
+        [str(python), "-c", f"import {CURATOR_MODULE}"],
+        cwd=root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        shell=False,
+    )
+    if probe.returncode:
+        raise BatchConfigurationError(
+            f"the AVP curator cannot be imported under {root}: {_tail(probe.stderr)}"
+        )
+    return {
+        "command": [str(python), "-m", CURATOR_MODULE],
+        "root": root,
+        "environment": environment,
+    }
+
+
+def _run_curator(curator: dict, raw_path: Path, output_root: Path) -> None:
+    """Build one hand-only episode with the AVP curator, in its own interpreter."""
+
+    completed = subprocess.run(
+        [*curator["command"], str(raw_path), "--output-dir", str(output_root)],
+        cwd=curator["root"],
+        env=curator["environment"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=CURATOR_TIMEOUT_S,
+        shell=False,
+    )
+    if completed.returncode:
+        raise ValueError(
+            "AVP_CURATOR_FAILED: the AVP curator did not accept the episode: "
+            + _tail(completed.stdout + completed.stderr)
+        )
+
+
+def _tail(text: str, limit: int = 600) -> str:
+    lines = [line for line in str(text).strip().splitlines() if line.strip()]
+    return " | ".join(lines)[-limit:] or "no output"
+
+
+def _is_hand_only(media_path: Path) -> bool:
+    """Whether a RAW episode declares the hand-only contract in its sidecar."""
+
+    try:
+        sidecar = json.loads((media_path / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(sidecar, dict)
+        and sidecar.get("label_contract") == HAND_ONLY_CONTRACT
+    )
+
+
+def _curated_is_hand_only(path: Path) -> bool | None:
+    """The contract of an existing Curated episode; None when it cannot be read."""
+
+    try:
+        metadata = json.loads((path / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    return metadata.get("label_contract") == HAND_ONLY_CONTRACT
+
+
+def _contract_message(dagger: bool) -> str:
+    if dagger:
+        return (
+            "DAGGER_BATCH_REQUIRES_HAND_ONLY: a real-robot DAgger batch takes "
+            "hand_only_v1 takeover episodes only"
+        )
+    return (
+        "HAND_ONLY_REQUIRES_DAGGER_BATCH: hand_only_v1 RAW is cleaned by the "
+        "mask-preserving AVP curator; mark the batch as real-robot DAgger data"
+    )
+
+
+def _dagger_stats(results: tuple[EpisodeResult, ...]) -> dict[str, object]:
+    """What a DAgger batch kept: episodes, their transitions and which joints carry labels."""
+
+    totals: dict[str, object] = {
+        "episodes": 0,
+        "transition_count": 0,
+        "labelled_transitions": 0,
+        "labelled_joint_count": 0,
+    }
+    columns = np.zeros(17, dtype=bool)
+    for result in results:
+        if result.status not in {"SUCCESS", "SKIPPED"} or result.output_path is None:
+            continue
+        with np.load(
+            Path(result.output_path) / "trajectory.npz", allow_pickle=False
+        ) as archive:
+            mask = np.asarray(archive["expert_action_mask"], dtype=bool)
+        totals["episodes"] = int(totals["episodes"]) + 1
+        totals["transition_count"] = int(totals["transition_count"]) + int(
+            mask.shape[0]
+        )
+        totals["labelled_transitions"] = int(totals["labelled_transitions"]) + int(
+            np.count_nonzero(mask.any(axis=1))
+        )
+        columns |= mask.any(axis=0)
+    totals["labelled_joint_count"] = int(np.count_nonzero(columns))
+    return totals
 
 
 def validate_curated_dataset(
@@ -269,7 +435,9 @@ def quality_dataset(
 
     def process(item: CuratedEpisodeInput) -> EpisodeResult:
         target = root / item.episode_id
-        completed = _quality_completion(target, item.episode_id)
+        completed = _quality_completion(
+            target, item.episode_id, _minimum(item.episode_path)
+        )
         if (
             not force
             and completed is not None
@@ -343,6 +511,9 @@ def run_pipeline(
     force: bool = False,
     dry_run: bool = False,
     expert_exclude: Iterable[str] = (),
+    dagger: bool = False,
+    avp_python: str | Path | None = None,
+    avp_root: str | Path | None = None,
 ) -> dict[str, DatasetRunResult]:
     """Convenience orchestration only; stage runners remain independently usable."""
 
@@ -367,6 +538,9 @@ def run_pipeline(
             force=force,
             dry_run=dry_run,
             expert_exclude=expert_exclude,
+            dagger=dagger,
+            avp_python=avp_python,
+            avp_root=avp_root,
         )
     curated_root = root / "curated"
     # A dry-run build stage materializes nothing, so downstream stages would
@@ -592,8 +766,22 @@ def _build_intervention_stats(
     return {**totals, "runs_by_origin": counts}
 
 
+def _minimum(episode_path: Path) -> int:
+    """The length gate of one Curated episode, read from its metadata alone."""
+
+    try:
+        metadata = json.loads(
+            (episode_path / "metadata.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return MIN_EPISODE_FRAMES
+    if not isinstance(metadata, dict):
+        return MIN_EPISODE_FRAMES
+    return minimum_episode_frames(metadata)
+
+
 def _quality_completion(
-    path: Path, episode_id: str
+    path: Path, episode_id: str, minimum: int
 ) -> tuple[str, int, int, str] | None:
     report_path = path / "quality_report.json"
     mask_path = path / "quality_mask.npy"
@@ -623,8 +811,8 @@ def _quality_completion(
     ):
         return None
     # Re-evaluate historical short episodes so resume cannot bypass the gate.
-    if count < MIN_EPISODE_FRAMES and (
-        config.get("min_episode_frames") != MIN_EPISODE_FRAMES
+    if count < minimum and (
+        config.get("min_episode_frames") != minimum
         or status != "REJECT"
         or clean_count != 0
         or not any(reason.startswith("EPISODE_TOO_SHORT:") for reason in reasons)

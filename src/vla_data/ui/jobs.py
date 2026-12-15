@@ -28,6 +28,9 @@ STAGES = {
     "hf-verify",
 }
 MUTATING = {"clean", "curate", "quality", "export", "hf-publish"}
+DAGGER_STAGES = {"clean", "curate", "export"}
+HF_STAGES = {"hf-dry-run", "hf-publish", "hf-verify"}
+EXPORT_KINDS = {"standard": "普通数采数据", "dagger": "真机 DAgger 数据"}
 TOKEN = re.compile(r"hf_[A-Za-z0-9]{10,}")
 BEARER = re.compile(r"(?i)Bearer\s+[^\s\"']+")
 AUTH = re.compile(r"(?i)(Authorization\s*[:=]\s*)[^\s\"']+")
@@ -57,6 +60,15 @@ def redact_data(value):
 
 def now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _kind_mismatch(target_kind: str, export_kind: str) -> str:
+    """Why this export cannot go to that repository, in the operator's terms."""
+
+    return (
+        f"{EXPORT_KINDS[export_kind]}只能上传到{EXPORT_KINDS[export_kind]}的 HF 数据集目标；"
+        f"当前选择的是{EXPORT_KINDS[target_kind]}目标，请重新选择 HF 数据集目标"
+    )
 
 
 class PipelineJobRunner:
@@ -100,6 +112,20 @@ class PipelineJobRunner:
             }
         except (OSError, ValueError, KeyError):
             return {}
+
+    @staticmethod
+    def _export_kind(export: Path) -> str:
+        """What the export on disk holds: a real-robot DAgger export says so in its summary."""
+
+        try:
+            summary = json.loads((export / "export_summary.json").read_text())
+        except (OSError, ValueError):
+            return "standard"
+        return (
+            "dagger"
+            if isinstance(summary, dict) and summary.get("kind") == "dagger"
+            else "standard"
+        )
 
     def _latest(self, run_name: str, stage: str) -> dict | None:
         with self._connection() as db:
@@ -178,6 +204,15 @@ class PipelineJobRunner:
             raise TypeError("frame JSON 选项必须为布尔值")
         if frame_json and stage != "export":
             raise ValueError("frame JSON 仅可在 LeRobot 导出阶段生成")
+        # The one switch that opens the hand-only gate: the operator declares the batch real-robot DAgger data.
+        dagger = params.get("dagger", False)
+        if not isinstance(dagger, bool):
+            raise TypeError("真机 DAgger 选项必须为布尔值")
+        if dagger and stage not in DAGGER_STAGES:
+            raise ValueError("真机 DAgger 选项仅适用于数据清洗和 LeRobot 导出")
+        ready, unavailable = self.config.dagger_ready()
+        if dagger and stage in {"clean", "curate"} and not ready:
+            raise ValueError(unavailable)
         fraction = params.get("validation_fraction", 0.0)
         seed = params.get("split_seed", 17)
         if (
@@ -190,6 +225,11 @@ class PipelineJobRunner:
             raise TypeError("数据划分随机种子必须为整数")
         repo_id = str(params.get("repo_id", self.config.default_hf_repo))
         validate_repo_id(repo_id)
+        if stage in HF_STAGES:
+            target = self.config.hf_target(repo_id)
+            kind = self._export_kind(paths.export_root)
+            if target is not None and target.kind != kind:
+                raise ValueError(_kind_mismatch(target.kind, kind))
         fingerprint = self._fingerprints(paths.export_root)
         if stage == "hf-dry-run":
             validation = self._latest(run_name, "validate")
@@ -275,7 +315,19 @@ class PipelineJobRunner:
             "baseline_sha": baseline_sha,
             "revision": revision,
         }
+        if dagger:
+            request["dagger"] = True
+            if stage in {"clean", "curate"}:
+                request["avp_python"] = str(self.config.avp_python)
+                request["avp_root"] = str(self.config.avp_root)
         context = {"fingerprints": fingerprint, "repo_id": repo_id}
+        if stage in DAGGER_STAGES:
+            context["dagger"] = dagger
+            context["export_kind"] = (
+                "dagger"
+                if dagger and stage == "export"
+                else self._export_kind(paths.export_root)
+            )
         if frame_json_root is not None:
             request["frame_json_root"] = frame_json_root
             context["frame_json_root"] = frame_json_root

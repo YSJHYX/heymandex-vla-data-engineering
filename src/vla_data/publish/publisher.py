@@ -236,7 +236,11 @@ def publish_dataset(
         new_paths = {entry["relative_path"] for entry in merged_manifest["files"]}
         obsolete_managed = sorted(old_paths - new_paths)
         (rebuilt / "README.md").write_text(
-            build_readme(merged_layout["tasks"], merged_layout["fps"])
+            build_readme(
+                merged_layout["tasks"],
+                merged_layout["fps"],
+                masked=merged_layout["expert_mask"],
+            )
         )
         mode = _resolve_verification_mode(
             repo_id, persistent_baseline_cache, verification_mode, full_audit_every_n
@@ -857,6 +861,17 @@ try:
     action_remote = np.stack(remote.hf_dataset["action"])
     state_local = np.stack(local.hf_dataset["observation.state"])
     action_local = np.stack(local.hf_dataset["action"])
+    if "expert_action_mask" in local.features:
+        if "expert_action_mask" not in remote.features:
+            fail("remote dataset lacks the expert mask feature")
+        mask_remote = np.stack(remote.hf_dataset["expert_action_mask"])
+        mask_local = np.stack(local.hf_dataset["expert_action_mask"])
+        if (
+            mask_remote.dtype != np.bool_
+            or mask_remote.shape != mask_local.shape
+            or not np.array_equal(mask_remote, mask_local)
+        ):
+            fail("remote expert masks differ from local")
     if state_remote.dtype != np.float32 or action_remote.dtype != np.float32:
         fail("remote arrays are not float32")
     if state_remote.shape != (remote.num_frames, 17) or action_remote.shape != (remote.num_frames, 17):

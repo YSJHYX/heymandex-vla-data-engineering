@@ -44,3 +44,15 @@ VLA_LEROBOT_PYTHON=/data/projects/biyivla_pi05/openpi/.venv/bin/python PYTHONDON
 当前没有生产 hand-only 训练 loader/loss 接入。记录的策略臂和固定预设不能变成专家标签，不得通过补一个 action 列或硬改就绪标记启用训练。未来需单独验收真正的 mask-aware loader/loss、两仓输入/仲裁版本和三项目的数据契约，再讨论训练可用导出。
 
 本修改没有放开真实 runner。SG100 SDK-user/canonical 映射、G7 稳定校准、真实反馈、碰撞与安全联锁仍需另行获准的现场验收。没有推送、部署或发布任何数据。
+
+## 真机 DAgger 批次：UI 闸门到 HF
+
+真机 DAgger 数据是推理过程中手臂执行策略指令、手部由 G7 手套接管的片段，由 live runner 归档成 RAW v4（`hand_only_v1`，见 pi05-g7-web 的 `scripts/biyi_real/dagger_raw.py`）。它不是合成数据，也不是完整示教。链路如下，入口是 UI 数据源处的“本批次是真机 DAgger 数据”：
+
+1. **清洗**：`build_curated_dataset(..., dagger=True, avp_python=..., avp_root=...)` 把每个 `hand_only_v1` RAW 交给 AVP 的掩码保留 curator（`sg100_teleop.data_collection.build_curated_episode`，在 `avp_python` 的子进程里逐条运行），再用本仓的 Curated v1 校验器核对结果（`input_source=glove`、`episode_tags` 含 `dagger`、`training_ready=false`、bool[M,17] 掩码只标手部）。未声明时 D2 重建器照旧拒收，原因码 `HAND_ONLY_REQUIRES_DAGGER_BATCH`；声明的批次里出现非 hand-only RAW 则以 `DAGGER_BATCH_REQUIRES_HAND_ONLY` 记为失败。CLI 为 `vla-data build-curated --dagger --avp-python ... --avp-root ...`。
+2. **D3**：`quality_dataset` 照常检查。上游 2026-12-09 加的 300 帧演示长度门槛按 episode 契约生效：`hand_only_v1` 是一次纠正，长度取决于故障持续多久，所以不设该门槛（`minimum_episode_frames`，报告的 `config.min_episode_frames` 记录实际使用的值）；其余时间、运动、画面检查一项不少，短于 300 帧的普通示教仍被拒绝。**这一豁免是待确认的决定**，如需对 DAgger 同样执行长度门槛，只需让 `minimum_episode_frames` 对 `hand_only_v1` 返回 `MIN_EPISODE_FRAMES`。
+3. **导出**：`export_lerobot(..., dagger=True)`（CLI `export-lerobot --dagger`）只收 hand-only episode，D3 掩码 ∩ curated 段落 = 一个 LeRobot episode。特征在 `observation.state`、`action`、两路视频之外多一个 `expert_action_mask`（bool[17]）。手部状态按 SDK-user 弧度写出（AVP curator 保存的是 canonical，写入时 index_j1、middle_j1、little_j1 取反一次，与动作的现有规则相同；provenance 记 `state_hand_domain`）。`export_summary.json` 的 `kind` 为 `dagger`；provenance 行带 `label_contract`、`input_source`、`episode_source`。普通导出的 plan 字节不变，hand-only episode 仍以 `HAND_ONLY_REQUIRES_OFFLINE_MASKED_ARTIFACT` 排除。
+4. **验证**：`validate_lerobot_export` 从导出记录重建带 `dagger` 的计划，官方回读逐帧核对掩码与源一致（掩码或状态被改动都会失败）。
+5. **发布**：发布器把逐帧掩码随 `observation.state`、`action` 一起经官方 writer 重建与增量合并（首次发布、追加批次两条路径都保留并核对掩码），远端验收也比较掩码。`validate_dataset_root` 要求带掩码特征的数据集每一行 provenance 都是 `hand_only_v1`，反之亦然。合成来源（`SYNTHETIC`）照旧被发布器拒绝。HF 目标由 `config/ui.toml` 的 `kind` 区分：真机 DAgger 只去 `PPPPPilot/BiyiDAgger`。
+
+复测：`/data/projects/g7_dagger_scratch/run_tests.sh data`（树外的 `test_dagger_pipeline.py`、`test_dagger_ui.py`、`test_dagger_ui_live.py`、`frontend_dagger_test.cjs`，输入为 `make_dagger_fixture.py` 生成的合成替身批次，不触网、不上传）。

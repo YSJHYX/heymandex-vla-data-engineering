@@ -95,9 +95,22 @@ def task_instruction(run):
     return value
 
 
+MASK_FEATURE = "expert_action_mask"
+HAND_ONLY_CONTRACT = "hand_only_v1"
+# Hand joints whose SDK-user angle is the negative of the canonical one.
+SIGN_FLIP = [9, 12, 14]
+
+
+def is_dagger(plan):
+    """A real-robot DAgger export is the one that stores the expert mask per frame."""
+
+    return MASK_FEATURE in plan["features"]
+
+
 def write(request):
     module = library()
     plan, output = request["plan"], Path(request["output_root"])
+    dagger = is_dagger(plan)
     require(
         plan.get("camera_transforms") == CAMERA_EXPORT_TRANSFORMS,
         "camera export transform contract mismatch",
@@ -128,14 +141,17 @@ def write(request):
                 (Path(run["curated_path"]) / "metadata.json").read_text()
             )
             require(
-                source_metadata.get("label_contract") != "hand_only_v1",
-                "hand_only_v1 cannot be written as unmasked action",
+                (source_metadata.get("label_contract") == HAND_ONLY_CONTRACT) == dagger,
+                "a DAgger export writes hand_only_v1 takeovers only"
+                if dagger
+                else "hand_only_v1 cannot be written as unmasked action",
             )
             with np.load(
                 Path(run["curated_path"]) / "trajectory.npz", allow_pickle=False
             ) as archive:
                 state = archive["robot_qpos_17d_rad"]
                 action = archive["robot_qcmd_17d_rad"]
+                masks = archive[MASK_FEATURE] if dagger else None
                 for local, index in enumerate(
                     range(run["source_curated_start"], run["source_curated_end"] + 1)
                 ):
@@ -150,7 +166,19 @@ def write(request):
                         run.get("action_hand_domain", "canonical_rad")
                         == "canonical_rad"
                     ):
-                        frame["action"][[9, 12, 14]] *= -1.0
+                        frame["action"][SIGN_FLIP] *= -1.0
+                    # The AVP curator keeps the hand state canonical; the dataset is SDK-user.
+                    if run.get("state_hand_domain", "sdk_user_rad") == "canonical_rad":
+                        frame["observation.state"][SIGN_FLIP] *= -1.0
+                    if dagger:
+                        mask = np.asarray(masks[index], dtype=bool)
+                        require(
+                            mask.shape == (17,)
+                            and not mask[:6].any()
+                            and bool(mask[6:].any()),
+                            "expert mask must label hand joints only",
+                        )
+                        frame[MASK_FEATURE] = mask
                     for key in ("observation.state", "action"):
                         require(
                             frame[key].shape == (17,) and np.isfinite(frame[key]).all(),
@@ -262,6 +290,7 @@ def validate(request):
         "camera export transform contract mismatch",
     )
     evidence = {"official_reload": "PASS", "runs": [], "total_frames": 0}
+    dagger = is_dagger(plan)
     for split in ("train", "val"):
         runs = [r for r in plan["runs"] if r["split"] == split]
         if not runs:
@@ -317,6 +346,11 @@ def validate(request):
                 dataset.hf_dataset.features[key].feature.dtype == "float32",
                 "Parquet physical vectors not float32",
             )
+        if dagger:
+            require(
+                dataset.hf_dataset.features[MASK_FEATURE].feature.dtype == "bool",
+                "Parquet expert masks not bool",
+            )
         for run in runs:
             episode_index = run["lerobot_episode_index"]
             start = int(dataset.episode_data_index["from"][episode_index])
@@ -367,12 +401,12 @@ def validate(request):
                     expected = archive[source][
                         run["source_curated_start"] : run["source_curated_end"] + 1
                     ].astype(np.float32)
-                    if (
-                        key == "action"
-                        and run.get("action_hand_domain", "canonical_rad")
-                        == "canonical_rad"
-                    ):
-                        expected[:, [9, 12, 14]] *= -1.0
+                    if key == "action":
+                        domain = run.get("action_hand_domain", "canonical_rad")
+                    else:
+                        domain = run.get("state_hand_domain", "sdk_user_rad")
+                    if domain == "canonical_rad":
+                        expected[:, SIGN_FLIP] *= -1.0
                     values = torch.stack(table[key]).numpy()
                     require(
                         values.shape == (count, 17) and values.dtype == np.float32,
@@ -381,6 +415,16 @@ def validate(request):
                     require(
                         np.isfinite(values).all() and np.array_equal(values, expected),
                         "vectors differ from float32 source in SDK user-angle domain",
+                    )
+                if dagger:
+                    expected_mask = archive[MASK_FEATURE][
+                        run["source_curated_start"] : run["source_curated_end"] + 1
+                    ].astype(bool)
+                    values = np.stack(table[MASK_FEATURE]).astype(bool)
+                    require(
+                        values.shape == (count, 17)
+                        and np.array_equal(values, expected_mask),
+                        "stored expert masks differ from the curated source",
                     )
             video_evidence = {}
             keys = list(run["images"])

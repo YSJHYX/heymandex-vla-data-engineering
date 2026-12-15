@@ -27,13 +27,19 @@ def export_lerobot(
     frame_json_root: str | Path | None = None,
     force: bool = False,
     dry_run: bool = False,
+    dagger: bool = False,
 ) -> dict:
+    """Build one LeRobot dataset. ``dagger`` exports a real-robot DAgger batch: hand-only
+    takeovers with their expert masks stored per frame, to a repository of their own."""
+
     started = time.monotonic()
     direct = curated_root is not None or quality_root is not None
     if manifest_root is not None and direct:
         raise ValueError(
             "choose direct --curated-root/--quality-root or --manifest-root"
         )
+    if dagger and not direct:
+        raise ValueError("a DAgger export needs curated_root and quality_root")
     if manifest_root is None and not (
         curated_root is not None and quality_root is not None
     ):
@@ -49,10 +55,19 @@ def export_lerobot(
             dataset_name,
             split_config=split_config,
             episode=episode,
+            dagger=dagger,
         )
         if direct
         else make_plan(manifest_root, dataset_name)
     )
+    if dagger and not plan["runs"]:
+        raise ValueError(
+            "DAgger export has no eligible hand-only takeover run: "
+            + "; ".join(
+                f"{source['episode_id']}: {', '.join(source['reasons']) or 'not eligible'}"
+                for source in plan["sources"]
+            )
+        )
     output = Path(output_root).absolute()
     if output.is_symlink():
         raise ValueError("export output must not be a symlink")
@@ -172,6 +187,7 @@ def export_lerobot(
                 dataset_name,
                 split_config=split_config,
                 episode=episode,
+                dagger=dagger,
             )
             if direct
             else make_plan(manifest_root, dataset_name)

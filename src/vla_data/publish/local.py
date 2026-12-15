@@ -17,6 +17,9 @@ REPO_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9
 # HF-managed files that are not part of the canonical training payload.
 NON_CANONICAL_REMOTE_FILES = frozenset({".gitattributes", "README.md"})
 CAMERA_FEATURES = ("observation.images.head", "observation.images.wrist")
+# A real-robot DAgger dataset stores, per frame, which joints the human drove.
+MASK_FEATURE = "expert_action_mask"
+HAND_ONLY_CONTRACT = "hand_only_v1"
 
 
 class InvalidRepoIdError(ValueError):
@@ -75,6 +78,18 @@ def validate_dataset_root(dataset_root: str | Path) -> dict:
         ):
             raise InvalidDatasetRootError(f"missing or invalid RGB video feature {key}")
 
+    mask_feature = features.get(MASK_FEATURE)
+    if mask_feature is not None and (
+        not isinstance(mask_feature, dict)
+        or mask_feature.get("dtype") != "bool"
+        or list(mask_feature.get("shape", [])) != [17]
+    ):
+        raise InvalidDatasetRootError(
+            f"feature {MASK_FEATURE} must be bool [17], got "
+            f"{mask_feature.get('dtype') if isinstance(mask_feature, dict) else None} "
+            f"{mask_feature.get('shape') if isinstance(mask_feature, dict) else None}"
+        )
+
     tasks_path = root / METADATA_DIR / "tasks.jsonl"
     if not tasks_path.is_file():
         raise InvalidDatasetRootError(f"missing {METADATA_DIR}/tasks.jsonl")
@@ -127,6 +142,20 @@ def validate_dataset_root(dataset_root: str | Path) -> dict:
         ):
             raise InvalidDatasetRootError("invalid source provenance row range")
 
+    # A dataset carries the expert mask on every episode or on none: hand-only takeovers are
+    # the only labelled source, and a mask without that provenance cannot be trusted.
+    labelled = sum(
+        row.get("label_contract") == HAND_ONLY_CONTRACT for row in provenance
+    )
+    if mask_feature is None and labelled:
+        raise InvalidDatasetRootError(
+            f"{HAND_ONLY_CONTRACT} source rows need the {MASK_FEATURE} feature"
+        )
+    if mask_feature is not None and labelled != len(provenance):
+        raise InvalidDatasetRootError(
+            f"a dataset with {MASK_FEATURE} must consist of {HAND_ONLY_CONTRACT} takeovers only"
+        )
+
     parquet_files = sorted(root.glob(f"data/{CANONICAL_PARQUET}"))
     if not parquet_files:
         raise InvalidDatasetRootError("no Parquet episodes under data/")
@@ -161,6 +190,7 @@ def validate_dataset_root(dataset_root: str | Path) -> dict:
         "expert_training_statuses": sorted(
             {str(row.get("expert_training_status")) for row in provenance}
         ),
+        "expert_mask": mask_feature is not None,
     }
 
 
@@ -219,9 +249,16 @@ def build_canonical_manifest(dataset_root: str | Path) -> dict:
     }
 
 
-def build_readme(tasks: list[str], fps: object) -> str:
+def build_readme(tasks: list[str], fps: object, *, masked: bool = False) -> str:
     """Minimal production dataset card; never a training feature."""
 
+    mask_note = (
+        "Each frame also carries `expert_action_mask` (bool[17]): True where the human drove "
+        "that joint during a hand takeover while the policy kept the arm. The arm is never "
+        "labelled. Train on these rows with the mask, never as plain demonstrations.\n\n"
+        if masked
+        else ""
+    )
     return (
         "---\n"
         f"tags:\n- lerobot\n- robotics\nfps: {fps}\n---\n\n"
@@ -230,5 +267,6 @@ def build_readme(tasks: list[str], fps: object) -> str:
         "Cumulative dataset: each clean rollout is one separate episode, even when "
         "tasks repeat. Physical storage: measured 17D state, effective 17D action, "
         "head RGB, wrist RGB, and exact collection-time task instructions.\n\n"
+        f"{mask_note}"
         f"Tasks: {tasks}\n"
     )

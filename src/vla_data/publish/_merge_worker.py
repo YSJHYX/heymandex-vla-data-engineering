@@ -33,6 +33,20 @@ from task_normalization import published_task
 
 CAMERAS = ("observation.images.head", "observation.images.wrist")
 VECTORS = ("observation.state", "action")
+# What the writer derives itself from the episode it is given.
+NOT_PER_FRAME = frozenset(
+    {"timestamp", "frame_index", "episode_index", "index", "task_index"}
+)
+
+
+def carried_features(dataset: LeRobotDataset) -> tuple[str, ...]:
+    """Per-frame features to write out again besides the 17D pair: the expert mask."""
+
+    return tuple(
+        key
+        for key in dataset.features
+        if key not in {*CAMERAS, *VECTORS, *NOT_PER_FRAME}
+    )
 
 
 def require(condition: bool, message: str) -> None:
@@ -60,6 +74,7 @@ def rows(
     start = int(dataset.episode_data_index["from"][episode_index])
     stop = int(dataset.episode_data_index["to"][episode_index])
     table = dataset.hf_dataset.select(range(start, stop))
+    carried = carried_features(dataset)
     head = video_frames(dataset, episode_index, CAMERAS[0])
     wrist = video_frames(dataset, episode_index, CAMERAS[1])
     for index, row in enumerate(table):
@@ -79,6 +94,7 @@ def rows(
             )
         yield {
             **vectors,
+            **{key: np.asarray(row[key]) for key in carried},
             CAMERAS[0]: images[0],
             CAMERAS[1]: wrist_image,
             "task": dataset.meta.tasks[int(row["task_index"])],
@@ -96,6 +112,12 @@ def validate_source(dataset: LeRobotDataset) -> None:
     for key in CAMERAS:
         feature = dataset.features[key]
         require(feature["dtype"] == "video" and list(feature["shape"])[-1] == 3, key)
+    for key in carried_features(dataset):
+        feature = dataset.features[key]
+        require(
+            feature["dtype"] == "bool" and list(feature["shape"]) == [17],
+            f"unsupported per-frame feature {key}",
+        )
     require(dataset.num_episodes > 0, "source has no episodes")
 
 
@@ -568,7 +590,7 @@ def build(request: dict) -> dict:
                 for key in BOOKKEEPING
             },
         )
-        for key in VECTORS:
+        for key in (*VECTORS, *carried_features(source)):
             old = torch.stack(source.hf_dataset.select(range(a, b))[key]).numpy()
             new = torch.stack(merged.hf_dataset.select(range(c, d))[key]).numpy()
             require(np.array_equal(old, new), f"merged {key} differs")

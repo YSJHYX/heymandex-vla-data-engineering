@@ -165,12 +165,17 @@ class UIHandler(BaseHTTPRequestHandler):
                         "hf_python_exists": self.server.config.hf_python.is_file(),
                         "default_hf_repo": self.server.config.default_hf_repo,
                         "default_hf_target": self.server.config.default_hf_target,
+                        "dagger_ready": self.server.config.dagger_ready()[0],
+                        "dagger_unavailable_reason": self.server.config.dagger_ready()[
+                            1
+                        ],
                         "hf_targets": [
                             {
                                 "id": target.id,
                                 "label": target.label,
                                 "dataset_name": target.dataset_name,
                                 "repo_id": target.repo_id,
+                                "kind": target.kind,
                             }
                             for target in self.server.config.hf_targets
                         ],

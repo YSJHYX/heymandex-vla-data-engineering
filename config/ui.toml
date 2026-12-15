@@ -9,6 +9,12 @@ hf_python = "/home/c/.local/share/vla-lerobot/bin/python"
 host = "127.0.0.1"
 port = 8765
 
+# 真机 DAgger 批次：手部接管（hand_only_v1）的 RAW 由保留专家掩码的 AVP curator 清洗，
+# 它在另一个解释器里运行。avp_python 是该解释器（保留 venv 路径，不要解析成基础解释器），
+# avp_root 是能导入 sg100_teleop 的仓库根目录。两项都配置后，UI 才接受真机 DAgger 批次。
+# avp_python = "/path/to/VisionProTeleop/.venv/bin/python"
+# avp_root = "/path/to/VisionProTeleop"
+
 [[hf_targets]]
 id = "test"
 label = "测试"
@@ -20,3 +26,11 @@ id = "production"
 label = "正式数采"
 dataset_name = "BiyiVLA"
 repo_id = "PPPPPilot/BiyiVLA"
+
+# 真机 DAgger 数据只上传到这个独立仓库；普通数据只能上传到上面的仓库。
+[[hf_targets]]
+id = "dagger"
+label = "真机 DAgger"
+dataset_name = "BiyiDAgger"
+repo_id = "PPPPPilot/BiyiDAgger"
+kind = "dagger"

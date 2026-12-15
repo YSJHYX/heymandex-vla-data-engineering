@@ -22,6 +22,9 @@ from vla_data.validation.curated_v1 import validate_curated_episode
 
 CODEBASE_VERSION = "v2.1"
 CAMERAS = {"observation.images.head": "head", "observation.images.wrist": "right_wrist"}
+HAND_ONLY_CONTRACT = "hand_only_v1"
+# A real-robot DAgger export stores, per frame, which joints the human drove. The arm never is.
+MASK_FEATURE = "expert_action_mask"
 
 
 def _validate_dataset_name(dataset_name: str) -> None:
@@ -47,6 +50,21 @@ def _action_hand_domain(episode: CuratedEpisode) -> str:
     domain = episode.metadata.get("action_hand_domain", "canonical_rad")
     if domain not in ("canonical_rad", "sdk_user_rad"):
         raise ValueError(f"unknown action_hand_domain: {domain!r}")
+    return domain
+
+
+def _state_hand_domain(episode: CuratedEpisode) -> str:
+    """Where the stored hand state lives. D2 keeps SDK-user feedback; the AVP curator, the only
+    source of hand-only episodes, keeps canonical angles. Both are published as SDK-user."""
+
+    domain = episode.metadata.get(
+        "state_hand_domain",
+        "canonical_rad"
+        if episode.metadata.get("label_contract") == HAND_ONLY_CONTRACT
+        else "sdk_user_rad",
+    )
+    if domain not in ("canonical_rad", "sdk_user_rad"):
+        raise ValueError(f"unknown state_hand_domain: {domain!r}")
     return domain
 
 
@@ -113,11 +131,15 @@ def make_mainline_plan(
     *,
     split_config: SplitConfig | None = None,
     episode: str | None = None,
+    dagger: bool = False,
 ) -> dict:
     """Plan the production path directly from validated D2 and D3 artifacts.
 
     One uninterrupted True run inside one D2 physical segment becomes one
     LeRobot episode. D4/D5 files are intentionally neither accepted nor read.
+
+    ``dagger`` plans a real-robot DAgger export: hand-only takeovers only, with their expert
+    masks stored per frame. A normal plan refuses those episodes, as it always did.
     """
 
     _validate_dataset_name(dataset_name)
@@ -135,6 +157,8 @@ def make_mainline_plan(
         "observation.state": {"dtype": "float32", "shape": [17], "names": ["state"]},
         "action": {"dtype": "float32", "shape": [17], "names": ["action"]},
     }
+    if dagger:
+        features[MASK_FEATURE] = {"dtype": "bool", "shape": [17], "names": ["expert"]}
     candidates: list[dict] = []
     sources: list[dict] = []
     identities: list[list[object]] = []
@@ -156,7 +180,11 @@ def make_mainline_plan(
         sources.append(source)
         try:
             loaded = CuratedEpisode.load(item.episode_path)
-            if loaded.metadata.get("label_contract") == "hand_only_v1":
+            hand_only = loaded.metadata.get("label_contract") == HAND_ONLY_CONTRACT
+            if dagger and not hand_only:
+                source["reasons"].append("DAGGER_EXPORT_REQUIRES_HAND_ONLY")
+                continue
+            if hand_only and not dagger:
                 source["reasons"].append("HAND_ONLY_REQUIRES_OFFLINE_MASKED_ARTIFACT")
                 continue
             source["source_dataset_status"] = loaded.metadata.get(
@@ -315,6 +343,18 @@ def make_mainline_plan(
                     "max_abs_state_cast_error": state_error,
                     "max_abs_action_cast_error": action_error,
                 }
+                | (
+                    {
+                        # The published provenance says where a DAgger run came from, and its
+                        # hand state is canonical until the writer publishes it as SDK-user.
+                        "label_contract": HAND_ONLY_CONTRACT,
+                        "episode_source": loaded.metadata.get("episode_source"),
+                        "input_source": loaded.metadata.get("input_source"),
+                        "state_hand_domain": _state_hand_domain(loaded),
+                    }
+                    if dagger
+                    else {}
+                )
             )
             split_indices[split] += 1
         source["selected_transitions"] = sum(
@@ -582,6 +622,9 @@ def plan_summary(plan: dict) -> dict:
         "camera_features": plan["camera_names"],
         "camera_transforms": plan["camera_transforms"],
         "state_action_shape": [17],
+        # A standard plan is byte-identical to what it was before DAgger existed; only a DAgger
+        # plan carries the mask feature, and that is what tells the two apart.
+        "kind": "dagger" if MASK_FEATURE in plan["features"] else "standard",
         "task_count": len(
             {
                 r.get("task_instruction", r.get("final_instruction"))

@@ -55,7 +55,8 @@ def build_curated_v1(
         raw.arrays
     ) or raw.metadata.get("label_contract") == "hand_only_v1":
         raise ValueError(
-            "hand_only_v1 RAW requires the mask-preserving AVP curator; unmasked D2 rebuild refused"
+            "HAND_ONLY_REQUIRES_DAGGER_BATCH: hand_only_v1 RAW is cleaned by the "
+            "mask-preserving AVP curator; mark the batch as real-robot DAgger data"
         )
     sync = synchronize_episode(raw)
     if not sync.transitions:

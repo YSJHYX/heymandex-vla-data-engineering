@@ -60,6 +60,10 @@ REASONS = {
     "UNEXPECTED_RESOLUTION": "相机图像分辨率不符合要求",
     "QUALITY_INVALID": "部分数据未通过质量检查",
     "EPISODE_TOO_SHORT": "Episode 少于 300 帧（30 FPS 下为 10 秒），已拒绝",
+    # Real-robot DAgger batches: which cleaner an episode may enter, and which repository takes it.
+    "HAND_ONLY_REQUIRES_DAGGER_BATCH": "手部接管数据要按真机 DAgger 批次处理：请在数据源处勾选“本批次是真机 DAgger 数据”",
+    "DAGGER_BATCH_REQUIRES_HAND_ONLY": "真机 DAgger 批次只接受手部接管（hand_only_v1）的 Episode",
+    "AVP_CURATOR_FAILED": "AVP curator 未接受该 Episode，请查看原始详情",
     "EXCLUDE_FROM_EXPERT_TRAINING": "当前 Episode 不适合作为专家训练示范",
     # Export and manifest eligibility diagnostics.
     "D2_INVALID": "物理数据检查未通过",

@@ -38,13 +38,24 @@ def execute(request: dict) -> dict:
     quality = Path(paths["quality"])
     export = Path(paths["export"])
     raw = Path(paths["raw"])
+    dagger = request.get("dagger", False)
     if stage in {"clean", "curate"}:
-        emit("log", {"message": "开始 D2 物理/因果清洗"})
+        emit(
+            "log",
+            {
+                "message": "开始 D2 清洗（真机 DAgger 批次：由 AVP curator 保留专家掩码）"
+                if dagger
+                else "开始 D2 物理/因果清洗"
+            },
+        )
         d2 = build_curated_dataset(
             raw,
             curated,
             workers=request.get("workers", 4),
             force=request.get("force", False),
+            dagger=dagger,
+            avp_python=request.get("avp_python"),
+            avp_root=request.get("avp_root"),
         )
         d2_summary = batch_evidence(d2)
         if d2.failed_count:
@@ -64,7 +75,14 @@ def execute(request: dict) -> dict:
             raise RuntimeError(f"D3 有 {d3.failed_count} 个失败 episode；请查看报告")
         return {"d2": d2_summary if stage == "clean" else None, "d3": d3_summary}
     if stage == "export":
-        emit("log", {"message": "开始 LeRobot v2.1 导出"})
+        emit(
+            "log",
+            {
+                "message": "开始 LeRobot v2.1 导出（真机 DAgger 数据：带专家掩码）"
+                if dagger
+                else "开始 LeRobot v2.1 导出"
+            },
+        )
         frame_json_root = request.get("frame_json_root")
         if frame_json_root:
             emit(
@@ -85,6 +103,7 @@ def execute(request: dict) -> dict:
             lerobot_python=request["lerobot_python"],
             frame_json_root=frame_json_root,
             force=request.get("force", False),
+            dagger=dagger,
         )
         if result.get("frame_json"):
             emit(

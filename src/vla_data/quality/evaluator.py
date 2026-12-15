@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from itertools import pairwise
 from pathlib import Path
@@ -28,6 +28,22 @@ from vla_data.validation.curated_v1 import validate_curated_episode
 
 # Count Curated rows entering D3, not deduplicated camera images or clean runs.
 MIN_EPISODE_FRAMES = 300
+HAND_ONLY_CONTRACT = "hand_only_v1"
+
+
+def minimum_episode_frames(metadata: Mapping[str, object]) -> int:
+    """The length gate of one episode.
+
+    A task demonstration must be long enough to be one. A hand-only takeover is a correction of
+    whatever length the fault lasted, so the demonstration length does not apply to it; every
+    other D3 check does.
+    """
+
+    return (
+        0
+        if metadata.get("label_contract") == HAND_ONLY_CONTRACT
+        else MIN_EPISODE_FRAMES
+    )
 
 
 @dataclass(frozen=True)
@@ -57,10 +73,11 @@ def evaluate_curated_episode(
 
     selected_config = config or QualityConfig()
     episode = CuratedEpisode.load(episode_dir)
-    if episode.transition_count < MIN_EPISODE_FRAMES:
+    minimum = minimum_episode_frames(episode.metadata)
+    if episode.transition_count < minimum:
         reason = (
             f"EPISODE_TOO_SHORT: {episode.transition_count} frames; "
-            f"minimum required is {MIN_EPISODE_FRAMES} frames (10 seconds at 30 FPS)"
+            f"minimum required is {minimum} frames (10 seconds at 30 FPS)"
         )
         # Reject before metric calculation or RGB decoding. Empty metric maps
         # mean not evaluated; they must not be reported as measured zeroes.
@@ -68,6 +85,7 @@ def evaluate_curated_episode(
             episode,
             output_dir,
             selected_config,
+            minimum=minimum,
             status="REJECT",
             keep=np.zeros(episode.transition_count, dtype=bool),
             details={
@@ -154,6 +172,7 @@ def evaluate_curated_episode(
         episode,
         output_dir,
         selected_config,
+        minimum=minimum,
         status=status,
         keep=keep,
         details={
@@ -181,6 +200,7 @@ def _write_evaluation(
     output_dir: str | Path,
     config: QualityConfig,
     *,
+    minimum: int,
     status: str,
     keep: np.ndarray,
     details: dict[str, object],
@@ -209,7 +229,7 @@ def _write_evaluation(
         "duration_s": duration_s,
         "timeline_span_s": timeline_span_s,
         "config": {
-            "min_episode_frames": MIN_EPISODE_FRAMES,
+            "min_episode_frames": minimum,
             "temporal": asdict(config.temporal),
             "visual": asdict(config.visual),
             "activity": asdict(config.activity),

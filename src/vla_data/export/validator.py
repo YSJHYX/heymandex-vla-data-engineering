@@ -46,6 +46,7 @@ def validate_lerobot_export(
                     seed=split["seed"],
                 ),
                 episode=summary.get("episode"),
+                dagger=summary.get("kind") == "dagger",
             )
         else:
             plan = make_plan(

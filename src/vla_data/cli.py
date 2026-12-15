@@ -37,6 +37,26 @@ def _common(parser: argparse.ArgumentParser, *, output: bool = True) -> None:
     parser.add_argument("--verbose", action="store_true")
 
 
+def _dagger_arguments(command: argparse.ArgumentParser) -> None:
+    """Declare a batch real-robot DAgger data: hand-only takeovers whose masks are kept."""
+
+    command.add_argument(
+        "--dagger",
+        action="store_true",
+        help="the batch is real-robot DAgger data: hand_only_v1 takeovers only",
+    )
+    command.add_argument(
+        "--avp-python",
+        type=Path,
+        help="interpreter of the AVP tree whose curator keeps the expert masks (--dagger)",
+    )
+    command.add_argument(
+        "--avp-root",
+        type=Path,
+        help="AVP tree root that imports sg100_teleop (--dagger)",
+    )
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="vla-data",
@@ -66,6 +86,7 @@ def parser() -> argparse.ArgumentParser:
         metavar="EPISODE_ID",
         help="persist an explicit expert-training exclusion (repeatable)",
     )
+    _dagger_arguments(build)
 
     validate = commands.add_parser(
         "validate-curated", help="independently validate Curated v1 episodes"
@@ -92,6 +113,7 @@ def parser() -> argparse.ArgumentParser:
         metavar="EPISODE_ID",
         help="persist an explicit expert-training exclusion (repeatable)",
     )
+    _dagger_arguments(run)
 
     annotate = commands.add_parser(
         "annotate", help="two-pass GLM hierarchical semantics over D2/D3 clean domains"
@@ -218,6 +240,11 @@ def parser() -> argparse.ArgumentParser:
     )
     export.add_argument("--force", action="store_true")
     export.add_argument("--dry-run", action="store_true")
+    export.add_argument(
+        "--dagger",
+        action="store_true",
+        help="export a real-robot DAgger batch: hand-only takeovers with per-frame expert masks",
+    )
 
     validate_export = commands.add_parser(
         "validate-lerobot",
@@ -312,6 +339,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 lerobot_python=args.lerobot_python,
                 force=args.force,
                 dry_run=args.dry_run,
+                dagger=args.dagger,
             )
             print(json.dumps(result, indent=2))
             return 0
@@ -537,6 +565,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 force=args.force,
                 dry_run=args.dry_run,
                 expert_exclude=args.expert_exclude,
+                dagger=args.dagger,
+                avp_python=args.avp_python,
+                avp_root=args.avp_root,
             )
             _print_result(result, verbose=args.verbose)
             return 1 if result.failed_count else 0
@@ -682,6 +713,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             force=args.force,
             dry_run=args.dry_run,
             expert_exclude=args.expert_exclude,
+            dagger=args.dagger,
+            avp_python=args.avp_python,
+            avp_root=args.avp_root,
         )
         for result in results.values():
             _print_result(result, verbose=args.verbose)
