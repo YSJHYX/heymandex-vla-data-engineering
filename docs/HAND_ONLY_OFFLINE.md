@@ -30,14 +30,14 @@ observation.state 与 recorded_action 的手部 11 维都以 SG100 SDK-user 弧�
 
 ## 复测
 
-使用现有本机环境，测试不访问网络，也不启动 GPU 训练。
+使用现有本机环境，测试不访问网络，也不启动 GPU 训练。本树不保留新增的测试文件；hand-only 的检查在树外的 /data/projects/g7_dagger_scratch/tests。
 
 ```bash
 VLA_LEROBOT_PYTHON=/data/projects/biyivla_pi05/openpi/.venv/bin/python PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src /home/heymandex2025/heymandex-vla-data-engineering/.venv/bin/python -m pytest -q -rs tests/contracts tests/io tests/validation tests/export tests/publish tests/test_cli.py
-VLA_LEROBOT_PYTHON=/data/projects/biyivla_pi05/openpi/.venv/bin/python PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src /home/heymandex2025/heymandex-vla-data-engineering/.venv/bin/python -m pytest -q tests/export/test_hand_only_offline.py tests/cleaning
+/data/projects/g7_dagger_scratch/run_tests.sh data   # 树外的 tests/test_hand_only_offline.py 加 tests/cleaning，借用本树 conftest 的夹具
 ```
 
-联合验收在 pi05-g7-web 工作树设置 G7_DATA_ENGINEERING_ROOT 为本隔离树、G7_LEROBOT_PYTHON 为上述已有 LeRobot 环境，运行 scripts/biyi_web/dagger_test.py 的 test_http_ipc_production_loop_modes_and_same_recording。它调用真实 HTTP/IPC 和生产循环 mock，生成 RAW/curated 后调用此独立入口，再核对官方 LeRobot 读回。
+联合验收在 pi05-g7-web 工作树设置 G7_DATA_ENGINEERING_ROOT 为本隔离树、G7_LEROBOT_PYTHON 为上述已有 LeRobot 环境，运行树外的 /data/projects/g7_dagger_scratch/tests/test_dagger_web.py 中的 test_http_ipc_production_loop_modes_and_same_recording（/data/projects/g7_dagger_scratch/run_tests.sh web）。它调用真实 HTTP/IPC 和生产循环 mock，生成 RAW/curated 后调用此独立入口，再核对官方 LeRobot 读回。
 
 ## 发布与训练边界
 
