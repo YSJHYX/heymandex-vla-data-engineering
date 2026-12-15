@@ -124,6 +124,13 @@ def write(request):
                 run.get("camera_transforms") == CAMERA_EXPORT_TRANSFORMS,
                 "run camera export transform contract mismatch",
             )
+            source_metadata = json.loads(
+                (Path(run["curated_path"]) / "metadata.json").read_text()
+            )
+            require(
+                source_metadata.get("label_contract") != "hand_only_v1",
+                "hand_only_v1 cannot be written as unmasked action",
+            )
             with np.load(
                 Path(run["curated_path"]) / "trajectory.npz", allow_pickle=False
             ) as archive:

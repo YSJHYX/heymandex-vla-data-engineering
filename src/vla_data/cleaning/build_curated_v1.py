@@ -51,6 +51,12 @@ def build_curated_v1(
     """Build, independently validate, and atomically publish one episode."""
 
     raw = RawEpisode.load(raw_path, media_root=media_root)
+    if {"expert_action_mask", "hand_mode_generation"} & set(
+        raw.arrays
+    ) or raw.metadata.get("label_contract") == "hand_only_v1":
+        raise ValueError(
+            "hand_only_v1 RAW requires the mask-preserving AVP curator; unmasked D2 rebuild refused"
+        )
     sync = synchronize_episode(raw)
     if not sync.transitions:
         if sync.intervention.error is not None:

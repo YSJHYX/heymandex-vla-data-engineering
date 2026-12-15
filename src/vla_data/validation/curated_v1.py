@@ -217,6 +217,43 @@ def validate_curated_episode(
         )
 
     m = transition_count
+    hand_only = metadata.get("label_contract") == "hand_only_v1"
+    if {"expert_action_mask", "hand_mode_generation"} & present and not hand_only:
+        errors.append("expert_action_mask requires explicit hand_only_v1 contract")
+    if hand_only:
+        if (
+            metadata.get("episode_source") != "online_takeover"
+            or metadata.get("input_source") != "glove"
+            or not isinstance(metadata.get("episode_tags"), (list, tuple))
+            or "dagger" not in metadata.get("episode_tags", [])
+        ):
+            errors.append(
+                "hand_only_v1 requires dagger/online_takeover/glove provenance"
+            )
+        if metadata.get("training_ready") is not False:
+            errors.append(
+                "hand_only_v1 is not eligible for the unmasked training loader"
+            )
+        mask = np.asarray(trajectory.get("expert_action_mask", []))
+        generation = np.asarray(trajectory.get("hand_mode_generation", []))
+        if mask.shape != (m, 17) or mask.dtype != np.dtype(bool):
+            errors.append("expert_action_mask must be bool[M,17]")
+        elif mask[:, :6].any() or not mask[:, 6:].any(axis=1).all():
+            errors.append("policy arm, presets or non-expert rows cannot be labels")
+        if (
+            generation.shape != (m,)
+            or generation.dtype.kind not in "iu"
+            or (generation < 0).any()
+        ):
+            errors.append("hand_mode_generation must be non-negative int[M]")
+        else:
+            boundaries = set(metadata.get("segment_offsets", []))
+            if any(
+                i not in boundaries
+                for i in range(1, m)
+                if generation[i] != generation[i - 1]
+            ):
+                errors.append("mode generation boundary must split segments")
 
     # ------------------------------------------------------------------
     # Segment contract

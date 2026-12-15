@@ -51,11 +51,15 @@ TRAJECTORY_CORE_KEYS: tuple[str, ...] = (
     "right_wrist_rgb_frame_index",
 )
 
-TRAJECTORY_OPTIONAL_KEYS: tuple[str, ...] = ()
+TRAJECTORY_OPTIONAL_KEYS: tuple[str, ...] = (
+    "expert_action_mask",
+    "hand_mode_generation",
+)
 
 TRAJECTORY_VECTOR_KEYS: dict[str, int] = {
     "robot_qpos_17d_rad": PHYSICAL_DOF,
     "robot_qcmd_17d_rad": PHYSICAL_DOF,
+    "expert_action_mask": PHYSICAL_DOF,
 }
 
 

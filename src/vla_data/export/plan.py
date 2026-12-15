@@ -156,6 +156,9 @@ def make_mainline_plan(
         sources.append(source)
         try:
             loaded = CuratedEpisode.load(item.episode_path)
+            if loaded.metadata.get("label_contract") == "hand_only_v1":
+                source["reasons"].append("HAND_ONLY_REQUIRES_OFFLINE_MASKED_ARTIFACT")
+                continue
             source["source_dataset_status"] = loaded.metadata.get(
                 "source_dataset_status"
             )
@@ -378,6 +381,10 @@ def make_plan(manifest_root: str | Path, dataset_name: str = "vla-local") -> dic
     split_indices = {"train": 0, "val": 0}
     for row in rows:
         episode = CuratedEpisode.load(row["curated_path"])
+        if episode.metadata.get("label_contract") == "hand_only_v1":
+            raise ValueError(
+                "hand_only_v1 cannot enter the standard unmasked LeRobot export"
+            )
         rate = episode.metadata.get("dataset_hz")
         if (
             isinstance(rate, bool)
