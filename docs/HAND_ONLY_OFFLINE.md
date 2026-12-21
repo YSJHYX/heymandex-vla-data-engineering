@@ -41,7 +41,7 @@ VLA_LEROBOT_PYTHON=/data/projects/biyivla_pi05/openpi/.venv/bin/python PYTHONDON
 
 ## 发布与训练边界
 
-当前没有生产 hand-only 训练 loader/loss 接入。记录的策略臂和固定预设不能变成专家标签，不得通过补一个 action 列或硬改就绪标记启用训练。未来需单独验收真正的 mask-aware loader/loss、两仓输入/仲裁版本和三项目的数据契约，再讨论训练可用导出。
+检查产物（`recorded_action` 布局、`training_ready=false`、`publication_allowed=false`）仍然不能进训练。记录的策略臂和固定预设不能变成专家标签，不得通过补一个 action 列或硬改就绪标记启用训练。真机 DAgger 数据进训练走的是下面“真机 DAgger 批次”一节发布的独立数据集，由 pi05-g7-web 的掩码 loader 读取（只做过本地 CPU 验证，见该仓 `scripts/biyi/MASK_ACCEPTANCE_STATUS.md`）。
 
 本修改没有放开真实 runner。SG100 SDK-user/canonical 映射、G7 稳定校准、真实反馈、碰撞与安全联锁仍需另行获准的现场验收。没有推送、部署或发布任何数据。
 
@@ -56,3 +56,20 @@ VLA_LEROBOT_PYTHON=/data/projects/biyivla_pi05/openpi/.venv/bin/python PYTHONDON
 5. **发布**：发布器把逐帧掩码随 `observation.state`、`action` 一起经官方 writer 重建与增量合并（首次发布、追加批次两条路径都保留并核对掩码），远端验收也比较掩码。`validate_dataset_root` 要求带掩码特征的数据集每一行 provenance 都是 `hand_only_v1`，反之亦然。合成来源（`SYNTHETIC`）照旧被发布器拒绝。HF 目标由 `config/ui.toml` 的 `kind` 区分：真机 DAgger 只去 `PPPPPilot/BiyiDAgger`。
 
 复测：`/data/projects/g7_dagger_scratch/run_tests.sh data`（树外的 `test_dagger_pipeline.py`、`test_dagger_ui.py`、`test_dagger_ui_live.py`、`frontend_dagger_test.cjs`，输入为 `make_dagger_fixture.py` 生成的合成替身批次，不触网、不上传）。
+
+## 第二轮（2026-12-16/17）：RAW 身份、替身隔离与配对字段
+
+- **RAW 身份的范围**：AVP curator 读取时核对 RAW episode 的身份——数组、媒体、元数据各自的内容摘要。live 接管归档的 RAW 在录制完成时已写下这份身份，curator 逐项比对，任何一项变了就拒绝，原因码 `RAW_CHANGED_AFTER_RECORDING`，不会把录制之后被改动的数据清洗进批次。普通 AVP 录制的 RAW 没有这份身份，curator 以第一次读取为准（`cleaning_report.json` 的 `raw_identity.stage = first_read`），之后的处理与之前相同。身份是进程自己的报告，不是外部签名。
+- **替身隔离**：测试替身（合成批次、合成 RAW）带 `synthetic_stand_in` 标记，标记随 Curated metadata、报告和导出 provenance 一路带下去。导出、发布器、合并和训练侧的 loader/冻结快照都拒绝带标记的来源；生产代码没有放行替身的开关。真机 DAgger 批次的发布闸门对替身同样关闭，解除闸门需要单独指示。
+- **导出写出的配对字段**：真机 DAgger 导出的 provenance 行带 `joint_order`（17 个关节的物理顺序）和 `published_hand_domain`（写出后的手部值域），基础数据集与接管数据集在训练侧按记录逐项配对。在这两个字段加入之前导出的 DAgger 数据必须重新导出，否则 preflight 报 unverified 并拒绝；基础数据集（正常数据）一侧自 2026-12-17 起**按用户决定永久豁免**：没有记录这两项的现有第一轮数据集可以直接混训，不需要补全，训练侧只把它报告为 `exempt`；接管数据集一侧照旧严格。
+- **D3 长度门槛**：`hand_only_v1` 不设 300 帧演示长度门槛这一豁免仍是待确认的决定；普通示教照旧执行门槛。
+- **兼容性**：普通示教的清洗、D3、导出与导出计划字节不变（树内 853 项测试在基线与本树上结果相同）；普通 AVP 数采（手、臂、Mode 5、数字键、录制起止、RAW 字段、curator）在基线与修改后的树上输出相同。
+
+## 推送前最后一轮（2026-12-17）：接管的结束方式与正式数据准入
+
+- **保存完整 ≠ 可以训练**：live 接管按“会话确认 + backend 对本次 Mode 2 请求的回执”结束时（部署没有可用的实测手部姿态——今天的生产就是这样），录制算完整并在本地保存为 RAW episode，记录里如实写明：`complete = true`、`finish_basis = session_confirmation_and_backend_acknowledgement`、`physical_confirmation = unavailable`；模式来源是否可信（`takeover_mode_source_trusted`）与结束姿态是两个独立状态，各记各的。RAW 数组里的 `takeover_finish_basis` / `takeover_physical_confirmation` / `takeover_mode_source_trusted` 与媒体旁 `metadata.json` 的 `finish`、`grasp_mode_source` 是同一件事的两份记录，并且都在 RAW 内容身份的摘要之内。
+- **curator**（AVP `build_curated_episode.py` 的 `hand_only_v1` 分支）：把结束方式带进 curated metadata（`takeover_finish`）与 `takeover_grasp_mode_source`，并把数组和 sidecar 对不上的 RAW 判为 `RAW_CHANGED_AFTER_RECORDING`；结束不是实测确认的接管照常清洗、保留，`training_blockers` 里记 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT`。
+- **导出**（`export/plan.py`）：只导出 `finish_basis = measured_posture` 且实测确认了 Mode 2 的接管；其余按名字排除，原因 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT`。curator 带过来的结束方式还要与 RAW 数组本身再对一遍：curated 的 `training_ready`、`measured`、结束字段，或 RAW 的数组、sidecar、清洗报告里任何一处被单独改成“已实测”，都打不开（`CURATED_FINISH_DISAGREES_WITH_RAW` 或 `RAW_CHANGED_AFTER_CLEANING`）。RAW episode 已归档到别处时导出不再读它（与 RAW 身份的既有规则一致），改为核对 curator 写在清洗报告里的那一份：两份记录不一致，或报告仍把这次结束列为 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT` 而 curated metadata 写“已实测”，拒绝（`CURATED_FINISH_DISAGREES_WITH_REPORT`）。RAW 不在盘上且两份记录被改写得一致时，导出分辨不出；导出行里的 RAW 身份仍指回归档的那一份 RAW，可据此追溯。导出的 provenance 行带 `finish_basis`、`finish_physical_confirmation`、`finish_physical_confirmation_state`；接管的 `source_run_key` 把 `finish_basis` 算在内，增量合并按同一个键识别来源，不会悄悄丢掉它。
+- **发布与训练侧**：本地发布校验（`validate_dataset_root`）、训练侧的 provenance 检查与 `freeze-dagger` 读同一份来源契约 v4（三仓各一份、逐字节相同）：行里必须写 `finish_basis = measured_posture` 且 `finish_physical_confirmation = true`。
+- **范围**：这条规则只问接管数据的结束方式；普通示教（AVP 正常数采）的清洗、D3、导出不受影响。模拟数据与测试替身照旧被拒绝。当前阶段不为“仅回执结束的数据将来如何转为正式训练数据”制定政策，也没有放开；在真机上有经过验收的姿态来源之前，真机录到的接管都会落在“保存、可追溯、不导出”这一档。以上全部只在替身数据上验证（树外 `fixes_pre_push/tests/test_pp3_admission.py`）。
+- 以上均为本地检查：没有上传 HF、没有真机数据、没有连接设备。

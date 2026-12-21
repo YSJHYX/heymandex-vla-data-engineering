@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from vla_data.annotation.eligibility import EligibilityError, evaluate_eligibility
+from vla_data.contracts import raw_identity, source_contract as contract
 from vla_data.batch.discovery import discover_curated_episodes
 from vla_data.episode_tags import episode_tags
 from vla_data.export.camera_transform import camera_export_transform_contract
@@ -68,17 +69,166 @@ def _state_hand_domain(episode: CuratedEpisode) -> str:
     return domain
 
 
-def _is_synthetic(episode: CuratedEpisode) -> bool:
-    """Use captured RAW source-kind evidence, not diagnostic Curated statuses."""
+def _cleaning_report(loaded: CuratedEpisode) -> dict:
+    report_path = loaded.episode_dir / "cleaning_report.json"
+    if not report_path.is_file():
+        return {}
+    report = json.loads(report_path.read_text())
+    if not isinstance(report, dict):
+        raise TypeError("the cleaning report is not an object")
+    return report
 
-    report = json.loads((episode.episode_dir / "cleaning_report.json").read_text())
-    provenance = report.get("source_provenance")
-    if not isinstance(provenance, dict):
-        raise TypeError("missing captured RAW source-kind evidence")
-    raw_status = provenance.get("dataset_status")
-    if not isinstance(raw_status, str) or not raw_status:
-        raise ValueError("missing captured RAW source-kind marker")
-    return "SYNTHETIC" in str(raw_status).upper()
+
+def _raw_kind(loaded: CuratedEpisode, report: dict) -> str | None:
+    """The kind of the RAW episode a curated episode was cleaned from, as its cleaning recorded it (the
+    Curated status as a fallback). None when nothing says."""
+
+    kind = (report.get("source_provenance") or {}).get("dataset_status")
+    kind = kind if isinstance(kind, str) and kind else loaded.metadata.get("source_dataset_status")
+    return kind if isinstance(kind, str) and kind else None
+
+
+FINISH_NOT_MEASURED = "FINISH_NOT_CONFIRMED_BY_MEASUREMENT"
+
+
+def _takeover_finish(loaded: CuratedEpisode) -> dict:
+    """How a hand takeover ended, as its curated episode carries it from the RAW episode."""
+    finish = loaded.metadata.get("takeover_finish")
+    return finish if isinstance(finish, dict) else {}
+
+
+def _source_reasons(loaded: CuratedEpisode, report: dict, takeover: bool = False) -> list[str]:
+    """Why a curated episode is not a training source: its RAW kind is not a captured one, it is a test
+    stand-in, or -- for a takeover -- its Mode 2 was not confirmed by a measured hand posture.
+
+    An allow list: what is not named as captured is not exported, whatever else it calls itself. The end of
+    a takeover is read from what the curator carried from the RAW episode (``takeover_finish``), which
+    states a measured posture, or the session's confirmation with an acknowledgement where the deployment
+    measured nothing, or nothing at all; it is not read from ``training_ready``, the RAW kind or any
+    single flag an operator could set. A takeover that ended without a measurement is complete and kept;
+    it is not training data.
+    """
+
+    kind = _raw_kind(loaded, report)
+    reasons = []
+    if kind is None or kind not in contract.CAPTURED_RAW_KINDS:
+        reasons.append("SYNTHETIC_TEST_ONLY" if kind and "SYNTHETIC" in kind.upper() else "RAW_KIND_NOT_CAPTURED")
+    if contract.stand_in(loaded.metadata) or contract.stand_in(report):
+        reasons.append("SYNTHETIC_STAND_IN")
+    if takeover:
+        finish = _takeover_finish(loaded)
+        if not (
+            finish.get("measured") is True
+            and finish.get("finish_basis") == contract.FINISH_BASIS_MEASURED
+            and finish.get("physical_confirmation") is True
+        ):
+            reasons.append(FINISH_NOT_MEASURED)
+    return reasons
+
+
+# How the RAW episode states a takeover's end and what its grasp mode stood on (dagger_raw.build_arrays).
+RAW_FINISH_KEYS = ("takeover_finish_basis", "takeover_physical_confirmation", "takeover_mode_source_trusted")
+_NOTHING = {"", "none", "unknown"}
+
+
+def raw_takeover_facts(raw_path: str | Path) -> dict:
+    """What a RAW episode itself states of how its takeover ended and what its grasp mode stood on: the
+    three values in its arrays, and beside its media the recorder's own words. None where a RAW episode
+    states nothing (one recorded before it did)."""
+    raw_path = Path(raw_path)
+    facts = {"finish_basis": None, "physical_confirmation_state": None, "mode_source_trusted": None,
+             "physical_confirmation": None, "stated": None}
+    try:
+        with np.load(raw_path, allow_pickle=False) as archive:
+            if all(key in archive.files for key in RAW_FINISH_KEYS):
+                basis, state = (str(archive[key][()]) for key in RAW_FINISH_KEYS[:2])
+                facts.update(
+                    finish_basis=None if basis.lower() in _NOTHING else basis,
+                    physical_confirmation_state=None if state.lower() in _NOTHING else state,
+                    mode_source_trusted=bool(archive[RAW_FINISH_KEYS[2]][()]),
+                )
+    except (OSError, ValueError, KeyError) as exc:
+        raise ValueError(f"RAW_FINISH_UNREADABLE: {raw_path}: {exc}") from exc
+    sidecar = raw_identity.raw_media_root(raw_path) / "metadata.json"
+    if sidecar.is_file():
+        finish = json.loads(sidecar.read_text(encoding="utf-8")).get("finish")
+        if isinstance(finish, dict):
+            facts["physical_confirmation"] = finish.get("physical_confirmation")
+            facts["stated"] = {"finish_basis": finish.get("finish_basis"), "physical_state": finish.get("physical_state")}
+    return facts
+
+
+def finish_problem(loaded: CuratedEpisode, report: dict) -> str | None:
+    """Why what the curator carried of a takeover's end is not what was recorded of it, or None.
+
+    The export decides on what the curator carried (``takeover_finish`` in the curated metadata). That is a
+    file an operator can edit, so it is not taken on its word: the RAW episode is read again, and what its
+    arrays state -- covered by the identity whose record the export has just compared with what is on disk --
+    must be what was carried. A curated episode that says "measured" over a RAW episode that does not is
+    refused, here, whatever else it says.
+
+    A RAW episode archived elsewhere is not judged, as its identity is not (``raw_identity``): the curator's
+    other record of the end, in the cleaning report, is what stands beside the first. The two must say the
+    same thing, and a takeover the report names as ending without a measured posture is not measured because
+    the metadata alone says so. Records rewritten alike where nothing of the RAW episode is left are not told
+    apart here; the identity the row states still leads back to the archived RAW episode.
+    """
+    carried = _takeover_finish(loaded)
+    raw_path = loaded.metadata.get("source_episode_path")
+    if not isinstance(raw_path, str) or not raw_path or not Path(raw_path).is_file():
+        return finish_problem_without_raw(carried, report)
+    facts = raw_takeover_facts(raw_path)
+
+    def carried_or_none(value):
+        return None if value in (None, "") else value
+
+    def disagrees(name, carried_value, raw_value):
+        return (f"CURATED_FINISH_DISAGREES_WITH_RAW: the cleaning carried {name}={carried_value!r} for this "
+                f"takeover; its RAW episode states {raw_value!r}")
+
+    stated = facts["stated"]
+    if facts["finish_basis"] is None and facts["physical_confirmation_state"] is None and facts["mode_source_trusted"] is None:
+        if stated is None and (carried.get("finish_basis") or carried.get("physical_confirmation_state")):
+            # The RAW episode states no end of its takeover; the cleaning carried one anyway.
+            return disagrees("finish_basis", carried.get("finish_basis"), None)
+        return None
+    for name, raw_value in (
+        ("finish_basis", facts["finish_basis"]),
+        ("physical_confirmation_state", facts["physical_confirmation_state"]),
+        ("mode_source_trusted", facts["mode_source_trusted"]),
+    ):
+        if carried_or_none(carried.get(name)) != raw_value:
+            return disagrees(name, carried.get(name), raw_value)
+    if stated is not None:
+        if (stated.get("finish_basis") or None) != facts["finish_basis"]:
+            return (f"RAW_CHANGED_AFTER_RECORDING: the arrays and the metadata of this RAW episode disagree on "
+                    f"how the takeover ended ({facts['finish_basis']} against {stated.get('finish_basis')})")
+        if carried.get("physical_confirmation") != facts["physical_confirmation"]:
+            return disagrees("physical_confirmation", carried.get("physical_confirmation"),
+                             facts["physical_confirmation"])
+    if carried.get("measured") is True and facts["finish_basis"] != contract.FINISH_BASIS_MEASURED:
+        return (f"CURATED_FINISH_DISAGREES_WITH_RAW: the cleaning calls this takeover's end measured; its RAW "
+                f"episode states {facts['finish_basis']!r}")
+    return None
+
+
+BLOCKER_FINISH_NOT_MEASURED = "FINISH_NOT_CONFIRMED_BY_MEASUREMENT"  # the AVP curator's name for it
+
+
+def finish_problem_without_raw(carried: dict, report: dict) -> str | None:
+    """``finish_problem`` where the RAW episode is archived elsewhere: the cleaning report, the curator's other
+    record, is compared with the curated metadata. An end that is not said to be measured is left to
+    ``_source_reasons``; only one said to be measured has to stand on both records."""
+    if carried.get("measured") is not True:
+        return None
+    reported = report.get("takeover_finish")
+    if not isinstance(reported, dict) or reported != carried:
+        return (f"CURATED_FINISH_DISAGREES_WITH_REPORT: the cleaning carried {carried} of this takeover's end in "
+                f"the metadata and {reported} in its report")
+    if BLOCKER_FINISH_NOT_MEASURED in (report.get("training_blockers") or []):
+        return (f"CURATED_FINISH_DISAGREES_WITH_REPORT: the cleaning names {BLOCKER_FINISH_NOT_MEASURED} as a "
+                f"training blocker of this takeover; its metadata says the end was measured")
+    return None
 
 
 def contiguous_runs(
@@ -108,6 +258,67 @@ def contiguous_runs(
             result.append((segment, number, begin, index))
             number += 1
     return result
+
+
+def source_identity(loaded: CuratedEpisode, report: dict, *, takeover: bool) -> dict:
+    """Where a curated episode came from: the kind of its RAW episode and that episode's identity.
+
+    The identity is the one the cleaning recorded, taken when the recording completed or when the curator
+    first read the RAW; it is never taken here in place of a record. What is still on disk of the RAW is
+    compared with it: a RAW episode that changed after it was cleaned is refused (``RAW_CHANGED_AFTER_CLEANING``),
+    and a takeover whose cleaning recorded no identity is refused too (``RAW_IDENTITY_MISSING``): it is cleaned
+    again by a curator that records one. A demonstration cleaned before any record existed gets its identity
+    here, said to be taken at export; one whose RAW is gone and that recorded nothing has none.
+
+    ``media``: a takeover's media is compared again; a demonstration's record is carried as it is.
+    """
+    kind = _raw_kind(loaded, report)
+    recorded = raw_identity.recorded_identity(loaded.episode_dir)
+    if recorded is None:
+        if takeover:
+            raise ValueError("RAW_IDENTITY_MISSING: the cleaning of this episode recorded no RAW identity")
+        raw_path = loaded.metadata.get("source_episode_path")
+        media_root = raw_identity.raw_media_root(raw_path) if isinstance(raw_path, str) and raw_path else None
+        if raw_path is None or not Path(raw_path).is_file():
+            return {"kind": kind, "identity": None}
+        identity = {
+            **contract.raw_identity(raw_path, media_root),
+            "stage": "export",
+            "established_by": "vla_data.export.plan",
+        }
+    else:
+        problems = raw_identity.identity_problems(loaded.episode_dir, media=takeover)
+        if problems:
+            raise ValueError("RAW_CHANGED_AFTER_CLEANING: " + "; ".join(problems))
+        identity = {**recorded, "stage": recorded.get("stage", "first_read")}
+    return {"kind": kind, "identity": identity}
+
+
+def _row_identity(identity: dict | None) -> dict:
+    """The RAW identity as a provenance row keeps it, beside ``source_raw_sha256``, which is its first part."""
+    if not identity:
+        return {}
+    return raw_identity.row_identity(
+        identity, stage=identity.get("stage", "first_read"), established_by=identity.get("established_by")
+    )
+
+
+def source_run(source_id: str, start: int, end: int, instruction: str, identity: dict, finish_basis: str | None = None) -> dict:
+    """What names a run and ties it to its RAW episode: the digest of the RAW arrays, the source run key
+    and the run id made of it. None of it when the source states no RAW identity. A takeover's key also
+    names how the takeover ended (``finish_basis``); a demonstration states none and keeps its key."""
+    digest = (identity or {}).get(contract.RAW_ARRAYS)
+    if not contract.is_sha256(digest):
+        return {"source_raw_sha256": None, "source_raw_kind": None, "source_run_key": None, "export_run_id": None}
+    key = contract.source_run_key(
+        source_raw_sha256=digest,
+        source_episode_id=source_id,
+        source_start_index=start,
+        source_end_index=end,
+        task_sha256=contract.task_digest(instruction),
+        finish_basis=finish_basis,
+    )
+    return {"source_raw_sha256": digest, "source_run_key": key, "export_run_id": contract.export_run_id(key)}
 
 
 def storage_vector(values: np.ndarray) -> tuple[np.ndarray, float]:
@@ -174,6 +385,7 @@ def make_mainline_plan(
             "selected_transitions": 0,
             "export_runs": 0,
             "source_dataset_status": None,
+            "origin": None,
             "expert_training_status": None,
             "training_use_status": "NOT_FOR_REAL_MODEL_TRAINING",
         }
@@ -197,8 +409,22 @@ def make_mainline_plan(
             validation = validate_curated_episode(loaded)
             if not validation.passed:
                 source["reasons"].append("D2_INVALID")
-            if _is_synthetic(loaded):
-                source["reasons"].append("SYNTHETIC_TEST_ONLY")
+            report = _cleaning_report(loaded)
+            source["reasons"].extend(_source_reasons(loaded, report, takeover=dagger and hand_only))
+            if hand_only:
+                # How the takeover ended, for the export's own account of its sources.
+                source["takeover_finish"] = _takeover_finish(loaded) or None
+            origin = None
+            if not source["reasons"]:
+                origin = source_identity(loaded, report, takeover=dagger and hand_only)
+                if dagger and hand_only:
+                    # What the curator carried of the takeover's end is checked against the RAW episode
+                    # itself, whose identity the line above has just compared with its record; a RAW
+                    # episode archived elsewhere, against the cleaning report's record of that end.
+                    problem = finish_problem(loaded, report)
+                    if problem is not None:
+                        source["reasons"].append(f"INPUT_INVALID: {problem}")
+                source["source_dataset_status"] = origin["kind"]
             try:
                 instruction = _task_instruction(loaded)
             except ValueError:
@@ -215,10 +441,10 @@ def make_mainline_plan(
             )
             if not decision.eligible:
                 source["reasons"].append("D3_NOT_CLEAN")
-            report = json.loads(report_path.read_text())
+            quality_report = json.loads(report_path.read_text())
             if (
-                report.get("transition_count") != loaded.transition_count
-                or report.get("clean_transition_count")
+                quality_report.get("transition_count") != loaded.transition_count
+                or quality_report.get("clean_transition_count")
                 != decision.clean_transition_count
             ):
                 source["reasons"].append("D3_COUNT_MISMATCH")
@@ -253,6 +479,7 @@ def make_mainline_plan(
                                 "derived": derived,
                                 "mask_path": mask_path,
                                 "report_path": report_path,
+                                "origin": origin,
                             }
                         )
         except (
@@ -276,6 +503,7 @@ def make_mainline_plan(
     for candidate in candidates:
         loaded = candidate["episode"]
         source = candidate["source"]
+        origin = candidate["origin"]
         source_id = source["episode_id"]
         split = splits[source_id]
         source.update(
@@ -318,11 +546,9 @@ def make_mainline_plan(
             runs.append(
                 {
                     "lerobot_episode_index": split_indices[split],
-                    "export_run_id": (
-                        f"{source_id}__segment_{segment:03d}__run_{number:03d}"
-                    ),
                     "source_episode_id": source_id,
                     "source_segment_id": segment,
+                    "source_run_number": number,
                     "source_start_index": start,
                     "source_end_index": end,
                     # Writer compatibility; the explicit fields above use [start, end).
@@ -332,7 +558,9 @@ def make_mainline_plan(
                     "split": split,
                     "task_instruction": instruction,
                     "task_instruction_sha256": instruction_hash,
-                    "source_dataset_status": source["source_dataset_status"],
+                    # The Curated episode's diagnostic status as before; a takeover's curated episode has
+                    # none, and then says the kind of its RAW episode.
+                    "source_dataset_status": loaded.metadata.get("source_dataset_status") or origin["kind"],
                     "expert_training_status": source["expert_training_status"],
                     "training_use_status": source["training_use_status"],
                     "curated_path": str(loaded.episode_dir),
@@ -342,7 +570,20 @@ def make_mainline_plan(
                     "camera_transforms": camera_export_transform_contract(),
                     "max_abs_state_cast_error": state_error,
                     "max_abs_action_cast_error": action_error,
+                    # What the episode was cleaned from, and what names this run: every run states it, a
+                    # demonstration as much as a takeover.
+                    "source_raw_kind": origin["kind"],
+                    "published_hand_domain": contract.PUBLISHED_HAND_DOMAIN,
+                    # The order of the 17 joints in its vectors, named so that two datasets can be
+                    # checked for the same one.
+                    "joint_order": list(contract.JOINT_ORDER),
                 }
+                | source_run(source_id, start, end, instruction, origin["identity"],
+                             finish_basis=(loaded.metadata.get("takeover_finish") or {}).get("finish_basis")
+                             if dagger else None)
+                | _row_identity(origin["identity"])
+                # A test stand-in stays one wherever its rows go.
+                | {key: value for key, value in loaded.metadata.items() if key == contract.STAND_IN_FIELD}
                 | (
                     {
                         # The published provenance says where a DAgger run came from, and its
@@ -351,6 +592,33 @@ def make_mainline_plan(
                         "episode_source": loaded.metadata.get("episode_source"),
                         "input_source": loaded.metadata.get("input_source"),
                         "state_hand_domain": _state_hand_domain(loaded),
+                        # What the state really is: a pi0.5-loop takeover's hand state is the last
+                        # acknowledged command, the demonstrations' is measured feedback.
+                        "state_representation": loaded.metadata.get("state_representation"),
+                        "capture_source": loaded.metadata.get("capture_source"),
+                        # What the source was: recorded on hardware, and which RAW episode it was cleaned
+                        # from, bound to the exact cleaning result. Nothing has to reach the Hub to say so.
+                        "hardware_execution": loaded.metadata.get("hardware_execution") is True,
+                        "simulation": loaded.metadata.get("simulation"),
+                        # How the takeover ended, as its RAW episode recorded it and the curator carried
+                        # it: only a measured posture at Mode 2 is exported, and the row says so. Part of
+                        # the run's key, so a row whose stated end is changed no longer names its key.
+                        contract.FINISH_BASIS: (loaded.metadata.get("takeover_finish") or {}).get("finish_basis"),
+                        contract.FINISH_CONFIRMED: (loaded.metadata.get("takeover_finish") or {}).get(
+                            "physical_confirmation"),
+                        "finish_physical_confirmation_state": (loaded.metadata.get("takeover_finish") or {}).get(
+                            "physical_confirmation_state"),
+                        # The curated episode this run was exported from, by content, and the quality
+                        # decision that admitted it.
+                        "cleaning_report_sha256": hashlib.sha256(
+                            (loaded.episode_dir / "cleaning_report.json").read_bytes()
+                        ).hexdigest(),
+                        "curated_metadata_sha256": hashlib.sha256(
+                            (loaded.episode_dir / "metadata.json").read_bytes()
+                        ).hexdigest(),
+                        "curated_trajectory_sha256": hashlib.sha256(
+                            (loaded.episode_dir / "trajectory.npz").read_bytes()
+                        ).hexdigest(),
                     }
                     if dagger
                     else {}
@@ -375,6 +643,32 @@ def make_mainline_plan(
                 [str(path), hashlib.sha256(path.read_bytes()).hexdigest()]
             )
 
+    # One identity for the batch: the sources it holds, by key. A later batch that only adds sources is
+    # told apart from one that changed them, and re-exporting a batch gives the same identity.
+    keys = [run["source_run_key"] for run in runs if run["source_run_key"] is not None]
+    batch = hashlib.sha256(json.dumps(sorted(keys), sort_keys=True).encode()).hexdigest()
+    for run in runs:
+        run["export_batch_sha256"] = batch
+    takeover_runs = [run for run in runs if run.get("label_contract") == HAND_ONLY_CONTRACT]
+    problems = contract.dataset_problems(
+        takeover_runs, actual_lengths=[run["transition_count"] for run in takeover_runs]
+    ) if takeover_runs else []
+    named = [run for run in runs if run["source_run_key"] is not None]
+    problems += [
+        f"rows {first} and {index} are the same source run"
+        for index, run in enumerate(named)
+        for first, other in enumerate(named[:index])
+        if other["source_run_key"] == run["source_run_key"]
+    ]
+    if problems:
+        raise ValueError("the plan breaks the source contract: " + "; ".join(problems))
+    for run in runs:
+        if run["export_run_id"] is None:
+            # A demonstration whose RAW is gone and that recorded no identity keeps the old name; the merge
+            # refuses it as an incoming source that states no identity.
+            run["export_run_id"] = (
+                f"{run['source_episode_id']}__segment_{run['source_segment_id']:03d}__run_{run['source_run_number']:03d}"
+            )
     plan = {
         "schema_name": "vla_lerobot_export",
         "schema_version": 1,
@@ -545,6 +839,7 @@ def make_plan(manifest_root: str | Path, dataset_name: str = "vla-local") -> dic
                     "final_instruction": row["final_instruction"],
                     "curated_path": str(episode.episode_dir),
                     "action_hand_domain": _action_hand_domain(episode),
+                    "joint_order": list(contract.JOINT_ORDER),
                     "episode_tags": episode_tags(episode.metadata),
                     "images": images,
                     "camera_transforms": camera_export_transform_contract(),

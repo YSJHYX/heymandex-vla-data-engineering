@@ -83,7 +83,11 @@ def evaluate_trajectory(
     action_range = np.ptp(action, axis=0) if action.size else np.zeros(17)
     state_active = state_range > activity_config.motion_range_epsilon_rad
     action_active = action_range > activity_config.motion_range_epsilon_rad
-    active = state_active | action_active
+    # A hand takeover's correction is motion of its own: a labelled joint is one the human moved (the
+    # recorder labels a row only when its command moved the hand). A takeover of one corrected tick has
+    # no second row to show a range, and is not static for that.
+    corrected = _corrected_joints(episode, state.shape)
+    active = state_active | action_active | corrected
     arm_active_count = int(np.count_nonzero(active[arm_start:arm_end]))
     hand_active_count = int(np.count_nonzero(active[hand_start:hand_end]))
     arm_action_active_count = int(np.count_nonzero(action_active[arm_start:arm_end]))
@@ -94,6 +98,8 @@ def evaluate_trajectory(
         "motion_range_epsilon_rad": activity_config.motion_range_epsilon_rad,
         "active_joint_count": int(np.count_nonzero(active)),
         "active_joint_mask": active.tolist(),
+        "corrected_joint_mask": corrected.tolist(),
+        "corrected_joint_count": int(np.count_nonzero(corrected)),
         "state_active_joint_mask": state_active.tolist(),
         "action_active_joint_mask": action_active.tolist(),
         "state_active_joint_count": int(np.count_nonzero(state_active)),
@@ -128,6 +134,17 @@ def evaluate_trajectory(
         and hand_active_count == hand_end - hand_start,
     }
     return trajectory, activity
+
+
+def _corrected_joints(episode: CuratedEpisode, shape: tuple[int, ...]) -> np.ndarray:
+    """The joints a hand-only takeover's rows carry a correction on; none for a demonstration."""
+    empty = np.zeros(17, dtype=bool)
+    if episode.metadata.get("label_contract") != "hand_only_v1":
+        return empty
+    mask = episode.trajectory.get("expert_action_mask")
+    if mask is None or mask.shape != shape:
+        return empty
+    return np.asarray(mask, dtype=bool).any(axis=0)
 
 
 def _velocity(

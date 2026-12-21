@@ -54,6 +54,53 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def source_contract():
+    """The source contract, read by its file: this worker imports no project package, and the contract
+    needs nothing beyond the standard library."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "contracts" / "source_contract.py"
+    spec = importlib.util.spec_from_file_location("vla_source_contract", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def content(request: dict) -> dict:
+    """What the dataset holds of each episode, in episode order: the digest of its stored vectors (state,
+    action and, where present, the expert mask) and of each of its video files."""
+    import pyarrow.parquet as pq
+
+    dataset = load(request["root"])
+    contract = source_contract()
+    vectors = [
+        key for key in ("observation.state", "action", "expert_action_mask") if key in dataset.features
+    ]
+    require(bool(vectors), "dataset stores no vectors")
+    chunks_size = int(dataset.meta.info.get("chunks_size", 1000) or 1000)
+    episodes = []
+    for index in range(dataset.num_episodes):
+        parquet = dataset.root / dataset.meta.data_path.format(
+            episode_chunk=index // chunks_size, episode_index=index
+        )
+        table = pq.read_table(parquet, columns=vectors)
+        videos = {}
+        for key in CAMERAS:
+            if dataset.features[key]["dtype"] == "video":
+                videos[key] = _file_digest(
+                    dataset.root / dataset.meta.get_video_file_path(index, key)
+                )
+        episodes.append(
+            {
+                "vectors": contract.content_digest(
+                    {key: table[key].to_pylist() for key in vectors}
+                ),
+                "videos": videos,
+            }
+        )
+    return {"episodes": episodes}
+
+
 def load(root: str) -> LeRobotDataset:
     return LeRobotDataset("local/append-source", root=root)
 
@@ -480,6 +527,10 @@ def _write_incremental(
         incoming.meta.robot_type == baseline.meta.robot_type,
         "baseline/incoming robot_type differ",
     )
+    require(
+        any(entry[2] or entry[0] is not baseline for entry in expected),
+        "nothing to rebuild: the plan appends no episode and migrates none",
+    )
     copied_indices = {
         merged_index
         for merged_index, entry in enumerate(expected)
@@ -659,7 +710,11 @@ def build(request: dict) -> dict:
 
 def main() -> int:
     try:
-        result = {"ok": True, **build(json.load(sys.stdin))}
+        request = json.load(sys.stdin)
+        result = {
+            "ok": True,
+            **(content(request) if sys.argv[1:] == ["content"] else build(request)),
+        }
     except Exception as exc:  # noqa: BLE001 - standalone worker error boundary
         result = {
             "ok": False,

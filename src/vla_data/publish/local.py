@@ -8,6 +8,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from vla_data.contracts import source_contract as contract
+
 CANONICAL_PARQUET = "**/*.parquet"
 CANONICAL_MP4 = "**/*.mp4"
 METADATA_DIR = "meta"
@@ -36,6 +38,65 @@ def validate_repo_id(repo_id: str) -> str:
     if not isinstance(repo_id, str) or not REPO_ID_PATTERN.fullmatch(repo_id.strip()):
         raise InvalidRepoIdError(f"repo id must look like owner/name, got {repo_id!r}")
     return repo_id.strip()
+
+
+def _validate_takeover_rows(rows: list[dict], *, actual_lengths: list[int | None] | None = None) -> None:
+    """What every hand-takeover row of a dataset must say: the source contract, all of it, the same text
+    the curator and the trainer keep (``vla_data.contracts.source_contract``). A local dataset needs no trip
+    to the Hub to be told from a published one, and from a test stand-in."""
+    if not rows:
+        return
+    problems = contract.dataset_problems(rows, actual_lengths=actual_lengths)
+    if problems:
+        raise InvalidDatasetRootError(f"{HAND_ONLY_CONTRACT} rows: " + "; ".join(problems))
+
+
+def _validate_source_identity(rows: list[dict]) -> None:
+    """What the rows of every dataset must add up to, demonstrations included: a run id that is the row's
+    own where it states one, a stored source run key that is the key of the row's own source fields, no two
+    rows taking the same rows of one RAW episode, and no test stand-in. A row whose source was changed after
+    it was published, without its key, is refused here. A demonstration published before runs were named
+    states no run id and no RAW digest; it is judged on what it states."""
+    problems, seen, ranges = [], {}, {}
+    for index, row in enumerate(rows):
+        problems += contract.stand_in_problems(row)
+        run = row.get("export_run_id")
+        if run is not None:
+            if not isinstance(run, str) or not run.strip():
+                problems.append(f"row {index}: export_run_id is empty")
+            elif run in seen:
+                problems.append(f"rows {seen[run]} and {index} must have distinct export run ids")
+            seen.setdefault(run, index)
+        stored = row.get("source_run_key")
+        computed = contract.computed_source_run_key(row)
+        if stored is not None and (
+            not contract.is_sha256(stored) or (computed is not None and stored != computed)
+        ):
+            problems.append(f"row {index}: source_run_key differs from what the row's source fields add up to")
+        digest = row.get("source_raw_sha256")
+        start, end = row.get("source_start_index"), row.get("source_end_index")
+        if contract.is_sha256(digest) and isinstance(start, int) and isinstance(end, int):
+            for other, begin, stop in ranges.get(digest, []):
+                if start < stop and begin < end:
+                    problems.append(f"rows {other} and {index} must not cover the same rows of one RAW episode")
+            ranges.setdefault(digest, []).append((index, start, end))
+    if problems:
+        raise InvalidDatasetRootError("; ".join(problems))
+
+
+def _episode_lengths(root: Path) -> dict | None:
+    """The row count of each LeRobot episode, by episode index, or None when the dataset does not say."""
+    path = root / METADATA_DIR / "episodes.jsonl"
+    if not path.is_file():
+        return None
+    lengths = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            episode = json.loads(line)
+            lengths[episode.get("episode_index")] = episode.get("length")
+    return lengths
+
+
 
 
 def validate_dataset_root(dataset_root: str | Path) -> dict:
@@ -155,6 +216,14 @@ def validate_dataset_root(dataset_root: str | Path) -> dict:
         raise InvalidDatasetRootError(
             f"a dataset with {MASK_FEATURE} must consist of {HAND_ONLY_CONTRACT} takeovers only"
         )
+    takeovers = [row for row in provenance if row.get("label_contract") == HAND_ONLY_CONTRACT]
+    # A takeover row's range must be as long as the episode it became, read from the dataset's own episode list.
+    lengths = _episode_lengths(root)
+    _validate_takeover_rows(
+        takeovers,
+        actual_lengths=None if lengths is None else [lengths.get(row.get("lerobot_episode_index")) for row in takeovers],
+    )
+    _validate_source_identity(provenance)
 
     parquet_files = sorted(root.glob(f"data/{CANONICAL_PARQUET}"))
     if not parquet_files:

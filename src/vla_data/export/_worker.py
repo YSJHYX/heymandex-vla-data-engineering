@@ -146,6 +146,20 @@ def write(request):
                 if dagger
                 else "hand_only_v1 cannot be written as unmasked action",
             )
+            # A plan row that is a test stand-in is never written. (The mark reaches a row from its curated
+            # episode, which the planner refuses first; the worker does not read the episode's RAW metadata.)
+            require(
+                "synthetic_stand_in" not in run,
+                "a test stand-in is never written as a dataset",
+            )
+            if dagger:
+                # The hand domains the contract names: the state is read canonical and written SDK-user,
+                # the action is SDK-user already. Any other pair is not this dataset.
+                require(
+                    run.get("state_hand_domain") == "canonical_rad"
+                    and run.get("action_hand_domain") == "sdk_user_rad",
+                    "a takeover is exported with a canonical hand state and an SDK-user hand action",
+                )
             with np.load(
                 Path(run["curated_path"]) / "trajectory.npz", allow_pickle=False
             ) as archive:
@@ -278,6 +292,52 @@ def video_check(
         "transform": CAMERA_EXPORT_TRANSFORMS[camera_role],
         "samples": evidence,
     }
+
+
+def episode_content(dataset, episode_index, dagger):
+    """What the dataset holds of one episode: the digest of its stored vectors and of each of its video
+    files, taken the way the source contract takes them, so that what is read back later is compared with
+    the same thing."""
+    import pyarrow.parquet as pq
+
+    contract = load_source_contract()
+    keys = ["observation.state", "action"] + ([MASK_FEATURE] if dagger else [])
+    chunks_size = int(dataset.meta.info.get("chunks_size", 1000) or 1000)
+    parquet = dataset.root / dataset.meta.info["data_path"].format(
+        episode_chunk=episode_index // chunks_size, episode_index=episode_index
+    )
+    table = pq.read_table(parquet, columns=keys)
+    videos = {
+        key: file_digest(dataset.root / dataset.meta.get_video_file_path(episode_index, key))
+        for key in CAMERA_FEATURE_TO_EXPORT_ROLE
+        if dataset.features[key]["dtype"] == "video"
+    }
+    return {
+        "vectors": contract.content_digest({key: table[key].to_pylist() for key in keys}),
+        "videos": videos,
+    }
+
+
+def load_source_contract():
+    """The source contract, read by its file: this worker imports no project package, and the contract
+    needs nothing beyond the standard library."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "contracts" / "source_contract.py"
+    spec = importlib.util.spec_from_file_location("vla_source_contract", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def file_digest(path):
+    import hashlib
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def validate(request):
@@ -459,6 +519,7 @@ def validate(request):
                     "split": split,
                     "parquet_rows": count,
                     "task": task_instruction(run),
+                    "content_sha256": episode_content(dataset, episode_index, dagger),
                     "videos": video_evidence,
                     "max_abs_state_cast_error": run["max_abs_state_cast_error"],
                     "max_abs_action_cast_error": run["max_abs_action_cast_error"],

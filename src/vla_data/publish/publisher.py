@@ -23,7 +23,7 @@ from vla_data.publish.local import (
     validate_dataset_root,
     validate_repo_id,
 )
-from vla_data.publish.merge import plan_logical_merge, rebuild_logical_dataset
+from vla_data.publish.merge import plan_logical_merge, rebuild_logical_dataset, verify_dataset_content
 from vla_data.publish.remote import HFWorkerError, hf_call
 
 STATUS_UPLOADED = "UPLOADED"
@@ -46,6 +46,10 @@ class RemotePrivacyError(RuntimeError):
 
 class RemoteValidationError(RuntimeError):
     """The remote snapshot does not match the local canonical dataset."""
+
+
+class RealTakeoverPublicationBlocked(InvalidDatasetRootError):
+    """Real-robot hand takeovers are not published: nothing roots a capture's identity yet."""
 
 
 def _baseline_cache_path(repo_id: str, override: str | Path | None = None) -> Path:
@@ -101,6 +105,14 @@ def publish_dataset(
         raise InvalidDatasetRootError(
             f"independent validate-lerobot failed: {validation.errors}"
         )
+    # What the dataset holds is read back against what its provenance rows recorded of it. A takeover
+    # dataset must record it; a demonstration published before the record exists need not, and is then
+    # not read again here.
+    content = (
+        verify_dataset_content(dataset_root, lerobot_python=lerobot_python, require=layout["expert_mask"])
+        if layout["expert_mask"] or any(row.get("content_sha256") is not None for row in layout["provenance"])
+        else []
+    )
     source_export_fingerprint = _source_export_fingerprint(dataset_root)
     if source_export_fingerprint is None:
         raise InvalidDatasetRootError(
@@ -180,6 +192,7 @@ def publish_dataset(
             "timestamp_utc": datetime.now(UTC).isoformat(),
             "expert_training_statuses": layout["expert_training_statuses"],
             "local_validation": validation.evidence,
+            "content_verified": len(content),
             "remote_before": {
                 "private": state["private"],
                 "sha": state["sha"],
@@ -212,6 +225,15 @@ def publish_dataset(
                 "would_action": STATUS_UPLOADED,
                 "wall_time_s": time.monotonic() - started,
             }
+        if layout["expert_mask"]:
+            # Nothing roots a capture's identity yet: a dataset can say that it was recorded on hardware,
+            # and nothing can check that it was. So real-robot hand takeovers are not published. A dry run
+            # still validates the dataset and plans the merge. Lifting the block is a reviewed change here,
+            # not a switch.
+            raise RealTakeoverPublicationBlocked(
+                "publishing real-robot hand takeovers is blocked: no capture identity has a trust root yet, "
+                "so a takeover dataset cannot be told from one that says it was recorded on hardware"
+            )
         rebuilt = work / "rebuilt"
         merged = rebuild_logical_dataset(
             dataset_root, baseline, plan, rebuilt, lerobot_python=lerobot_python

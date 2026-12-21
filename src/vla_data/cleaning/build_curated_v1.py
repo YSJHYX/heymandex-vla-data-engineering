@@ -21,6 +21,7 @@ from vla_data.cleaning.causal_sync import (
     synchronize_episode,
 )
 from vla_data.cleaning.intervention import intervention_fingerprint
+from vla_data.contracts import source_contract as contract
 from vla_data.contracts.curated_v1 import (
     ACTION_REPRESENTATION,
     ACTION_UNIT,
@@ -88,6 +89,8 @@ def build_curated_v1(
             trajectory,
             expert_training_status=expert_training_status,
         )
+        # The identity of the RAW episode this episode is cleaned from, as this read finds it.
+        report["raw_identity"] = _raw_identity(raw)
 
         _write_json(staging / "metadata.json", metadata)
         np.savez(staging / "trajectory.npz", **trajectory)
@@ -107,6 +110,28 @@ def build_curated_v1(
         raise
 
     return destination.resolve()
+
+
+def _raw_identity(raw: RawEpisode) -> dict:
+    """The identity of a RAW episode, taken once and then carried.
+
+    A recorder that took the identity when the recording completed left it beside the episode; what is
+    read now must be the same, or the RAW episode changed after it was recorded and is refused. Otherwise
+    this read is the first, and the identity is taken here.
+    """
+    found = contract.raw_identity(raw.path, raw.media_root)
+    recorded = contract.read_recording_identity(raw.path)
+    if recorded is not None:
+        problems = contract.identity_problems(recorded, found)
+        if problems:
+            raise ValueError("RAW_CHANGED_AFTER_RECORDING: " + "; ".join(problems))
+        return {
+            **recorded,
+            "stage": "recording",
+            "established_by": recorded.get("established_by"),
+            "recording_identity_matched": True,
+        }
+    return {**found, "stage": "first_read", "established_by": "vla_data.cleaning.build_curated_v1"}
 
 
 def _trajectory(

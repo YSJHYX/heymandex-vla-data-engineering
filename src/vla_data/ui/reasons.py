@@ -24,6 +24,8 @@ REASONS = {
     "INVALID_ACTION_DIMENSION": "动作向量维度不符合要求",
     "SYNTHETIC_SOURCE": "当前数据属于测试或合成数据",
     "SYNTHETIC_TEST_ONLY": "当前数据属于测试或合成数据",
+    "SYNTHETIC_STAND_IN": "当前数据是测试替身（带 synthetic_stand_in 标记），不是真机采集，不能进入训练或发布",
+    "RAW_KIND_NOT_CAPTURED": "原始采集的类型不在真机采集允许列表内（需要 RAW_CAPTURE_QUARANTINED）",
     "STATE_QPOS_INVALID": "机器人实测状态无效",
     "ACTION_QCMD_INVALID": "机器人有效动作命令无效",
     "NEXT_STATE_QPOS_INVALID": "下一帧机器人实测状态无效",
@@ -64,6 +66,8 @@ REASONS = {
     "HAND_ONLY_REQUIRES_DAGGER_BATCH": "手部接管数据要按真机 DAgger 批次处理：请在数据源处勾选“本批次是真机 DAgger 数据”",
     "DAGGER_BATCH_REQUIRES_HAND_ONLY": "真机 DAgger 批次只接受手部接管（hand_only_v1）的 Episode",
     "AVP_CURATOR_FAILED": "AVP curator 未接受该 Episode，请查看原始详情",
+    # How a takeover ended: only one whose Mode 2 was confirmed by a measured hand posture is training data.
+    "FINISH_NOT_CONFIRMED_BY_MEASUREMENT": "这次手部接管的结束未经实测手部姿态确认（以会话确认 + backend 回执结束）：录制已完整保存，但不导出为训练数据",
     "EXCLUDE_FROM_EXPERT_TRAINING": "当前 Episode 不适合作为专家训练示范",
     # Export and manifest eligibility diagnostics.
     "D2_INVALID": "物理数据检查未通过",

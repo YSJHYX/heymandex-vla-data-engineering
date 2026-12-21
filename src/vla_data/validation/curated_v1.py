@@ -7,7 +7,10 @@ from itertools import pairwise
 
 import numpy as np
 
+from vla_data.contracts import source_contract as contract
 from vla_data.contracts.curated_v1 import (
+    PI05_DAGGER_CAPTURE_SOURCE,
+    PI05_DAGGER_STATE_REPRESENTATION,
     ACTION_REPRESENTATION,
     ACTION_UNIT,
     CURATED_DATASET_STATUS_NOT_READY,
@@ -120,7 +123,12 @@ def validate_curated_episode(
     if metadata.get("action_unit") != ACTION_UNIT:
         errors.append("invalid action_unit")
 
-    if metadata.get("state_representation") != STATE_REPRESENTATION:
+    hand_only = metadata.get("label_contract") == contract.LABEL_CONTRACT
+    # A takeover taken inside the pi0.5 loop has no measured hand feedback and must say so; it may
+    # not call its state measured, and nothing else may make its claim.
+    pi05_dagger = hand_only and metadata.get("capture_source") == PI05_DAGGER_CAPTURE_SOURCE
+    expected_state = PI05_DAGGER_STATE_REPRESENTATION if pi05_dagger else STATE_REPRESENTATION
+    if metadata.get("state_representation") != expected_state:
         errors.append("invalid state_representation")
 
     if metadata.get("state_unit") != STATE_UNIT:
@@ -217,15 +225,16 @@ def validate_curated_episode(
         )
 
     m = transition_count
-    hand_only = metadata.get("label_contract") == "hand_only_v1"
+    hand_only = metadata.get("label_contract") == contract.LABEL_CONTRACT
     if {"expert_action_mask", "hand_mode_generation"} & present and not hand_only:
         errors.append("expert_action_mask requires explicit hand_only_v1 contract")
     if hand_only:
+        # The same three facts the published source contract requires, read from the same text.
         if (
-            metadata.get("episode_source") != "online_takeover"
-            or metadata.get("input_source") != "glove"
+            metadata.get("episode_source") != contract.EPISODE_SOURCE
+            or metadata.get("input_source") != contract.INPUT_SOURCE
             or not isinstance(metadata.get("episode_tags"), (list, tuple))
-            or "dagger" not in metadata.get("episode_tags", [])
+            or contract.EPISODE_TAG not in metadata.get("episode_tags", [])
         ):
             errors.append(
                 "hand_only_v1 requires dagger/online_takeover/glove provenance"
@@ -233,6 +242,16 @@ def validate_curated_episode(
         if metadata.get("training_ready") is not False:
             errors.append(
                 "hand_only_v1 is not eligible for the unmasked training loader"
+            )
+        # How the takeover ended, as the curator carried it from the RAW episode: said as it is. Only a
+        # measured posture at Mode 2 is `measured`; an episode that says so of another end is refused.
+        finish = metadata.get("takeover_finish")
+        if finish is not None and (
+            not isinstance(finish, dict)
+            or (finish.get("measured") is True and finish.get("finish_basis") != contract.FINISH_BASIS_MEASURED)
+        ):
+            errors.append(
+                "takeover_finish must state how the takeover ended; only a measured posture at Mode 2 is measured"
             )
         mask = np.asarray(trajectory.get("expert_action_mask", []))
         generation = np.asarray(trajectory.get("hand_mode_generation", []))

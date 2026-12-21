@@ -13,6 +13,36 @@ from vla_data.export.validator import validate_lerobot_export
 from vla_data.manifest import SplitConfig
 
 
+
+def _record_content(root: Path, evidence: dict) -> None:
+    """Write each episode's content digests, as the validation read them, into its provenance rows."""
+    digests = {
+        run["export_run_id"]: run["content_sha256"]
+        for run in evidence.get("runs", [])
+        if run.get("content_sha256") is not None
+    }
+    if not digests:
+        return
+    paths = [root / "export_provenance.jsonl", *(root / split / "meta/source_provenance.jsonl" for split in ("train", "val"))]
+    for path in paths:
+        if not path.is_file():
+            continue
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        path.write_text(
+            "".join(
+                json.dumps(
+                    {**row, "content_sha256": digests[row["export_run_id"]]}
+                    if row.get("export_run_id") in digests
+                    else row,
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+                + "\n"
+                for row in rows
+            )
+        )
+
+
 def export_lerobot(
     manifest_root: str | Path | None,
     output_root: str | Path,
@@ -180,6 +210,9 @@ def export_lerobot(
         )
         if not valid.passed:
             raise ValueError(f"independent export validation failed: {valid.errors}")
+        # What was written of each episode, as the validation just read it from the files, is kept with the
+        # episode's source record: a reader that finds something else there knows it was changed since.
+        _record_content(staging, valid.evidence)
         current = (
             make_mainline_plan(
                 curated_root,

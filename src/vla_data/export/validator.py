@@ -59,7 +59,13 @@ def validate_lerobot_export(
             for line in (root / "export_provenance.jsonl").read_text().splitlines()
         ]
         expected = [{k: v for k, v in r.items() if k != "images"} for r in plan["runs"]]
-        if provenance != expected:
+
+        # The content digests the runner recorded after the export are not the plan's; they are checked
+        # below against the files.
+        def source_only(row):
+            return {k: v for k, v in row.items() if k != "images" and k != "content_sha256"}
+
+        if [source_only(row) for row in provenance] != expected:
             raise ValueError("export provenance differs from contiguous source runs")
         for split in ("train", "val"):
             split_expected = [row for row in expected if row["split"] == split]
@@ -75,7 +81,7 @@ def validate_lerobot_export(
                 for line in split_path.read_text().splitlines()
                 if line.strip()
             ]
-            if split_provenance != split_expected:
+            if [source_only(row) for row in split_provenance] != split_expected:
                 raise ValueError(f"{split} Hub provenance differs from source plan")
         train = {r["source_episode_id"] for r in provenance if r["split"] == "train"}
         val = {r["source_episode_id"] for r in provenance if r["split"] == "val"}
@@ -84,6 +90,14 @@ def validate_lerobot_export(
         evidence = worker_call(
             "validate", {"plan": plan, "output_root": str(root)}, lerobot_python
         )
+        # A recorded content digest is the digest of the files as they are, which the validation has just read.
+        recorded = {row.get("export_run_id"): row.get("content_sha256") for row in provenance}
+        for run in evidence.get("runs", []):
+            stated = recorded.get(run.get("export_run_id"))
+            if stated is not None and run.get("content_sha256") is not None and stated != run["content_sha256"]:
+                raise ValueError(
+                    f"recorded content digest differs from the files: {run.get('export_run_id')}"
+                )
         return ExportValidation((), evidence)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return ExportValidation((str(exc),), {})

@@ -43,6 +43,13 @@ RAW 或 Curated。
 `vla-data run --input-root RAW --work-root WORK --stages curated,validate,quality`
 只是前三步的 batch orchestration；它不运行 annotation/export/HF。
 
+真机 DAgger 批次（`hand_only_v1`：推理过程中由 G7 手套接管手部）在 `build-curated` 加
+`--dagger --avp-python <能导入 sg100_teleop 的解释器> --avp-root <AVP 仓库根>`：每个 hand-only RAW
+交给 AVP 的掩码保留 curator 在子进程里清洗，再用本仓的 Curated v1 校验器核对。不声明时 hand-only RAW
+照旧被拒（`HAND_ONLY_REQUIRES_DAGGER_BATCH`）；声明的批次里出现普通 RAW 记为失败
+（`DAGGER_BATCH_REQUIRES_HAND_ONLY`）。带合成标记的替身来源一律拒绝。RAW 在录制后被动过
+（`RAW_CHANGED_AFTER_RECORDING`）同样拒绝。
+
 ### Direct production export
 
 ```bash
@@ -55,6 +62,11 @@ uv run --no-sync vla-data export-lerobot \
   --split-seed 17 \
   --lerobot-python /data/projects/vla_ws/openpi/.venv/bin/python
 ```
+
+真机 DAgger 批次导出加 `--dagger`：只收 hand-only episode，特征多一个逐帧 `expert_action_mask`
+（bool[17]），provenance 带 `joint_order` 与 `published_hand_domain`，供训练侧核对（接管数据集一侧必需；基础数据集一侧是正常数据，2026-12-17 起按用户决定永久豁免配对）；它只能
+发布到真机 DAgger 的 HF 目标。2026-12-17 起只有结束方式被实测手部姿态确认的接管会被导出，其余按
+`FINISH_NOT_CONFIRMED_BY_MEASUREMENT` 排除。详见 [HAND_ONLY_OFFLINE.md](HAND_ONLY_OFFLINE.md)。
 
 Production mode only reads:
 

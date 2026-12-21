@@ -251,7 +251,9 @@ UI 状态保存在 `/data/vla_runs/.vla_data_ui`，缓存使用 `/data/uv-cache`
 
 如需逐帧文件，可在此卡片勾选“同时导出 frame JSON”（默认关闭）。系统先完成并验证 LeRobot，再将八字段 `frames.jsonl` 和头部、腕部 PNG 图片保存到当前批次的 `work/frame-json/<任务编号>/`；它与 LeRobot 目录独立，**只保存在运行 UI 服务的机器本地，不上传到 HF**。导出完成后，卡片会显示实际路径、Episode 数与帧数；历史任务日志中也会保留路径。图片会额外占用磁盘并增加耗时，按需勾选即可。切换批次后选项恢复为关闭。
 
-真机 DAgger 批次的导出带有逐帧“专家掩码”（`expert_action_mask`，bool[17]，标记每一帧里由人驱动的手部关节；机械臂六维永远为否），导出卡片会显示“专家掩码 bool[17]”。它与普通数据是两种数据集，只能上传到真机 DAgger 的 HF 目标；Hugging Face 页面的目标下拉框只列出与本批导出类型一致的仓库。
+真机 DAgger 批次的导出带有逐帧“专家掩码”（`expert_action_mask`，bool[17]，标记每一帧里由人驱动的手部关节；机械臂六维永远为否），导出卡片会显示“专家掩码 bool[17]”。它与普通数据是两种数据集，只能上传到真机 DAgger 的 HF 目标；Hugging Face 页面的目标下拉框只列出与本批导出类型一致的仓库。导出的来源记录还会写下 17 个关节的顺序（`joint_order`）和写出后的手部值域（`published_hand_domain`），训练前用它核对这批数据与基础示教是“一对”；在这两项加入之前导出的真机 DAgger 数据要重新导出。测试替身数据带合成标记，导出与发布都会拒绝，不会混进真机数据集。
+
+只有**结束方式被实测手部姿态确认**的接管（回到初始位、按 2 全握之后，实测姿态确认手已在 Mode 2）才会被导出为训练数据。采集端目前没有可用的实测手部姿态（SG100 反馈映射未验收），所以现在真机录到的接管都以“会话确认 + backend 回执”结束：它们在本地完整保存、可以追溯，但导出时会被排除，原因显示为 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT`（“结束未经实测确认”）。这不是采集出错，不需要重采；在有经过验收的姿态来源之前，真机 DAgger 批次的导出会是 0 条。请照常勾选“本批次是真机 DAgger 数据”，让清洗和质检把结束方式记录下来。
 
 重新导出沿用当前勾选状态，确认框会显示是否生成 frame JSON。每个任务使用新目录，保留此前已生成的本地文件。若 frame JSON 导出失败，已完成的 LeRobot 结果仍保留，未完成的 JSON 临时目录会清理；查看日志处理问题后可重新导出。字段和 CLI 补导方法见 [frame JSON 说明](frame_json.md)。
 
@@ -313,6 +315,8 @@ Chunk 是 LeRobot 内部组织数据文件的方式，类似把大量帧分块�
 | D2 “真机 DAgger 批次只接受手部接管的 Episode” | 勾选的批次里混有普通数采 RAW | 按数据的真实来源拆分批次；不要改 RAW |
 | “未配置 AVP curator” | UI 所在机器没有配置 `avp_python` / `avp_root` | 联系数据工程人员配置后再处理 |
 | “真机 DAgger 数据只能上传到真机 DAgger 数据的 HF 数据集目标”（或相反） | Hugging Face 页面选的仓库类型与本批导出不一致 | 重新选择 HF 数据集目标 |
+| 导出排除 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT` | 这次接管的结束方式是“会话确认 + backend 回执”，没有实测手部姿态确认（采集端目前的现状） | 不是采集错误，不需要重采；数据已完整保存在本地 RAW 与清洗结果里。在有经过验收的姿态来源之前，真机 DAgger 批次导出为 0 条是预期结果 |
+| 导出排除 `INPUT_INVALID: CURATED_FINISH_DISAGREES_WITH_RAW`、`CURATED_FINISH_DISAGREES_WITH_REPORT` 或 `RAW_CHANGED_AFTER_CLEANING` | 清洗结果或 RAW episode 在清洗之后被改动，与录制时的记录（RAW episode，或它归档走之后清洗报告里的那份记录）对不上 | 不要手工修改 RAW、curated metadata 或清洗报告；按原样重新清洗该批次，仍被拒就保留现场并交给数据工程人员 |
 | D3 没有有效数据 | 时间、运动或质量检查排除了全部数据 | 查看中文原因与技术详情，停止导出 |
 | `NO_NEW_EPISODES` | 本批已全部存在于远端 | 不需再次上传，记录结果即可 |
 | `unknown remote files` | 远端存在程序不认识的文件 | 停止，联系数据工程人员；不要手动删远端文件 |

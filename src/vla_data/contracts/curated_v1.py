@@ -33,6 +33,11 @@ ACTION_UNIT = "rad"
 
 STATE_REPRESENTATION = "REAL_MEASURED_HARDWARE_JOINT_FEEDBACK"
 STATE_UNIT = "rad"
+# A hand-only takeover taken inside the pi0.5 loop has no measured hand feedback: its hand state is
+# the last acknowledged command, and only such an episode may say so.
+# What a takeover taken inside the pi0.5 loop says of itself: the source contract's values, kept there.
+from vla_data.contracts.source_contract import CAPTURE_SOURCE as PI05_DAGGER_CAPTURE_SOURCE  # noqa: E402
+from vla_data.contracts.source_contract import STATE_REPRESENTATION as PI05_DAGGER_STATE_REPRESENTATION  # noqa: E402
 
 
 TRAJECTORY_CORE_KEYS: tuple[str, ...] = (
