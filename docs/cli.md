@@ -50,6 +50,19 @@ RAW 或 Curated。
 （`DAGGER_BATCH_REQUIRES_HAND_ONLY`）。带合成标记的替身来源一律拒绝。RAW 在录制后被动过
 （`RAW_CHANGED_AFTER_RECORDING`）同样拒绝。
 
+```bash
+uv run --no-sync vla-data build-curated \
+  --input-root RAW \
+  --output-root CURATED \
+  --dagger \
+  --avp-python /path/to/VisionProTeleop/.venv/bin/python \
+  --avp-root /path/to/VisionProTeleop
+```
+
+`--dagger` 必须同时给出 `--avp-python` 与 `--avp-root`（缺任一项报“a DAgger batch needs the AVP
+curator”）；`--avp-python` 保留 venv 的路径，不要写成它指向的基础解释器。`vla-data run`
+（`--stages curated,validate,quality`）接受同样的这三个参数。省略 `--episode` 处理整个批次。
+
 ### Direct production export
 
 ```bash
@@ -67,6 +80,24 @@ uv run --no-sync vla-data export-lerobot \
 （bool[17]），provenance 带 `joint_order` 与 `published_hand_domain`，供训练侧核对（接管数据集一侧必需；基础数据集一侧是正常数据，2026-12-17 起按用户决定永久豁免配对）；它只能
 发布到真机 DAgger 的 HF 目标。2026-12-17 起只有结束方式被实测手部姿态确认的接管会被导出，其余按
 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT` 排除。详见 [HAND_ONLY_OFFLINE.md](HAND_ONLY_OFFLINE.md)。
+
+```bash
+uv run --no-sync vla-data export-lerobot \
+  --curated-root CURATED \
+  --quality-root QUALITY \
+  --output-root EXPORT \
+  --dataset-name rm65_sg100_dagger \
+  --validation-fraction 0.1 \
+  --split-seed 17 \
+  --lerobot-python /data/projects/vla_ws/openpi/.venv/bin/python \
+  --dagger
+```
+
+`--dagger` 只走直接导出（必须同时给出 `--curated-root` 与 `--quality-root`），`CURATED` 是上面
+`build-curated --dagger` 的输出，`QUALITY` 是对它跑 `quality` 的输出。批次里没有可导出的接管时
+整条命令报错并列出每个 episode 被排除的原因，不会产出空数据集。`--dataset-name` 是这份导出的名字
+（本地 LeRobot 的 `local/<名字>-<split>`，`validate-lerobot` 从导出摘要读回）。发布沿用下面的 `publish-hf`，`--repo-id` 用真机 DAgger 的目标仓库（`config/ui.toml` 里
+`kind = "dagger"` 的那一个）；导出类型与 HF 目标类型的配对由控制台核对。
 
 Production mode only reads:
 
