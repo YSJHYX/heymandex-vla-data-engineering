@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+from collections.abc import Collection
 from itertools import pairwise
 from pathlib import Path
 
@@ -97,16 +98,38 @@ def _takeover_finish(loaded: CuratedEpisode) -> dict:
     return finish if isinstance(finish, dict) else {}
 
 
-def _source_reasons(loaded: CuratedEpisode, report: dict, takeover: bool = False) -> list[str]:
+def finish_confirmed_by(finish: dict, confirmed: bool) -> str | None:
+    """Who confirmed the end of a takeover, as the curator carried it and as the operator's word allow; None
+    when nobody did.
+
+    A measured posture at Mode 2 confirms its own. Where the deployment measured nothing and the takeover
+    ended on the session's confirmation and the backend's acknowledgement, only the operator who watched it
+    can confirm the end, and only for a takeover named as confirmed (``confirmed_finish``; the user's decision
+    of 2026-12-21). A takeover that states no end, or another one, is confirmed by nobody.
+    """
+
+    if (
+        finish.get("measured") is True
+        and finish.get("finish_basis") == contract.FINISH_BASIS_MEASURED
+        and finish.get("physical_confirmation") is True
+    ):
+        return contract.FINISH_CONFIRMED_BY_MEASUREMENT
+    if confirmed and finish.get("finish_basis") == contract.FINISH_BASIS_ACKNOWLEDGED:
+        return contract.FINISH_CONFIRMED_BY_OPERATOR
+    return None
+
+
+def _source_reasons(loaded: CuratedEpisode, report: dict, takeover: bool = False, confirmed: bool = False) -> list[str]:
     """Why a curated episode is not a training source: its RAW kind is not a captured one, it is a test
-    stand-in, or -- for a takeover -- its Mode 2 was not confirmed by a measured hand posture.
+    stand-in, or -- for a takeover -- its end was confirmed by nobody.
 
     An allow list: what is not named as captured is not exported, whatever else it calls itself. The end of
     a takeover is read from what the curator carried from the RAW episode (``takeover_finish``), which
     states a measured posture, or the session's confirmation with an acknowledgement where the deployment
     measured nothing, or nothing at all; it is not read from ``training_ready``, the RAW kind or any
-    single flag an operator could set. A takeover that ended without a measurement is complete and kept;
-    it is not training data.
+    single flag an operator could set. A measured posture confirms the end. Where nothing was measured, the
+    takeover is training data only when the operator who watched it is named as having confirmed its end
+    (``confirmed``, the user's decision of 2026-12-21); otherwise it is complete and kept, and not exported.
     """
 
     kind = _raw_kind(loaded, report)
@@ -115,14 +138,8 @@ def _source_reasons(loaded: CuratedEpisode, report: dict, takeover: bool = False
         reasons.append("SYNTHETIC_TEST_ONLY" if kind and "SYNTHETIC" in kind.upper() else "RAW_KIND_NOT_CAPTURED")
     if contract.stand_in(loaded.metadata) or contract.stand_in(report):
         reasons.append("SYNTHETIC_STAND_IN")
-    if takeover:
-        finish = _takeover_finish(loaded)
-        if not (
-            finish.get("measured") is True
-            and finish.get("finish_basis") == contract.FINISH_BASIS_MEASURED
-            and finish.get("physical_confirmation") is True
-        ):
-            reasons.append(FINISH_NOT_MEASURED)
+    if takeover and finish_confirmed_by(_takeover_finish(loaded), confirmed) is None:
+        reasons.append(FINISH_NOT_MEASURED)
     return reasons
 
 
@@ -343,6 +360,7 @@ def make_mainline_plan(
     split_config: SplitConfig | None = None,
     episode: str | None = None,
     dagger: bool = False,
+    confirmed_finish: Collection[str] = (),
 ) -> dict:
     """Plan the production path directly from validated D2 and D3 artifacts.
 
@@ -351,6 +369,12 @@ def make_mainline_plan(
 
     ``dagger`` plans a real-robot DAgger export: hand-only takeovers only, with their expert
     masks stored per frame. A normal plan refuses those episodes, as it always did.
+
+    ``confirmed_finish`` names, by episode id, the takeovers of a DAgger batch whose end the operator
+    who watched them confirmed by hand (the user's decision of 2026-12-21). It lifts one refusal and no
+    other: a takeover that ended on the session's confirmation and the backend's acknowledgement, for want
+    of a measurement, is exported for such a name, and its rows say who confirmed the end. A name that is
+    not in the batch, or one of a takeover that ended another way, stops the plan.
     """
 
     _validate_dataset_name(dataset_name)
@@ -388,6 +412,7 @@ def make_mainline_plan(
             "origin": None,
             "expert_training_status": None,
             "training_use_status": "NOT_FOR_REAL_MODEL_TRAINING",
+            "finish_confirmed_by": None,
         }
         sources.append(source)
         try:
@@ -410,10 +435,12 @@ def make_mainline_plan(
             if not validation.passed:
                 source["reasons"].append("D2_INVALID")
             report = _cleaning_report(loaded)
-            source["reasons"].extend(_source_reasons(loaded, report, takeover=dagger and hand_only))
+            confirmed = item.episode_id in confirmed_finish
+            source["reasons"].extend(_source_reasons(loaded, report, takeover=dagger and hand_only, confirmed=confirmed))
             if hand_only:
-                # How the takeover ended, for the export's own account of its sources.
+                # How the takeover ended and who confirmed it, for the export's own account of its sources.
                 source["takeover_finish"] = _takeover_finish(loaded) or None
+                source["finish_confirmed_by"] = finish_confirmed_by(source["takeover_finish"], confirmed)
             origin = None
             if not source["reasons"]:
                 origin = source_identity(loaded, report, takeover=dagger and hand_only)
@@ -491,6 +518,24 @@ def make_mainline_plan(
             EligibilityError,
         ) as exc:
             source["reasons"].append(f"INPUT_INVALID: {exc}")
+
+    if confirmed_finish:
+        # The operator's confirmation is of takeovers that ended on an acknowledgement, and of nothing
+        # else: a name that is not in the batch, or one of another end, stops the export here.
+        by_id = {source["episode_id"]: source for source in sources}
+        unknown = sorted(set(confirmed_finish) - set(by_id))
+        if unknown:
+            raise ValueError("CONFIRMED_FINISH_UNKNOWN_EPISODE: " + ", ".join(unknown))
+        not_acknowledged = sorted(
+            episode_id
+            for episode_id in confirmed_finish
+            if by_id[episode_id].get("finish_confirmed_by") != contract.FINISH_CONFIRMED_BY_OPERATOR
+        )
+        if not_acknowledged:
+            raise ValueError(
+                "CONFIRMED_FINISH_NOT_AN_ACKNOWLEDGED_END: the operator confirms the end of a takeover that ended "
+                "on the session's confirmation and the backend's acknowledgement, not of: " + ", ".join(not_acknowledged)
+            )
 
     if len(fps_values) > 1:
         raise ValueError("one export requires a consistent source FPS")
@@ -601,13 +646,16 @@ def make_mainline_plan(
                         "hardware_execution": loaded.metadata.get("hardware_execution") is True,
                         "simulation": loaded.metadata.get("simulation"),
                         # How the takeover ended, as its RAW episode recorded it and the curator carried
-                        # it: only a measured posture at Mode 2 is exported, and the row says so. Part of
-                        # the run's key, so a row whose stated end is changed no longer names its key.
+                        # it, and who confirmed that end: the measurement, or -- where the deployment
+                        # measured nothing -- the operator who watched it and is named as having confirmed
+                        # it (the user's decision of 2026-12-21). The end alone is part of the run's key,
+                        # so a row whose stated end is changed no longer names its key.
                         contract.FINISH_BASIS: (loaded.metadata.get("takeover_finish") or {}).get("finish_basis"),
                         contract.FINISH_CONFIRMED: (loaded.metadata.get("takeover_finish") or {}).get(
                             "physical_confirmation"),
                         "finish_physical_confirmation_state": (loaded.metadata.get("takeover_finish") or {}).get(
                             "physical_confirmation_state"),
+                        contract.FINISH_CONFIRMED_BY: source["finish_confirmed_by"],
                         # The curated episode this run was exported from, by content, and the quality
                         # decision that admitted it.
                         "cleaning_report_sha256": hashlib.sha256(
@@ -920,6 +968,18 @@ def plan_summary(plan: dict) -> dict:
         # A standard plan is byte-identical to what it was before DAgger existed; only a DAgger
         # plan carries the mask feature, and that is what tells the two apart.
         "kind": "dagger" if MASK_FEATURE in plan["features"] else "standard",
+        # Of a DAgger batch: the takeovers exported because the operator who watched them confirmed
+        # their end by hand. A standard plan says nothing of it and is as it was.
+        **(
+            {
+                "operator_confirmed_source_episodes": sum(
+                    source.get("finish_confirmed_by") == contract.FINISH_CONFIRMED_BY_OPERATOR
+                    for source in plan["sources"]
+                )
+            }
+            if MASK_FEATURE in plan["features"]
+            else {}
+        ),
         "task_count": len(
             {
                 r.get("task_instruction", r.get("final_instruction"))

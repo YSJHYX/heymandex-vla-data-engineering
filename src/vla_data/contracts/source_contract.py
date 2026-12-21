@@ -16,10 +16,11 @@ What the contract says of one provenance row, the record a published dataset kee
 * the rows it took from that episode are a non-empty range as long as the episode it became, and no two
   episodes take the same row of one RAW episode;
 * its cameras' images went through the one transform the exporter applies, which the row states;
-* how its takeover ended: with its Mode 2 confirmed by a measured hand posture (``finish_basis``). A
-  takeover that ended on the session's own confirmation and the backend's acknowledgement, because
-  nothing in the deployment could measure the posture, is saved and stays traceable, but it is not
-  training data and no row of a published dataset says it was measured;
+* how its takeover ended: with its Mode 2 confirmed by a measured hand posture (``finish_basis``), or --
+  where nothing in the deployment could measure the posture -- on the session's own confirmation and the
+  backend's acknowledgement, and then only because the operator who watched the takeover confirmed its
+  end by hand (``finish_confirmed_by``; the user's decision of 2026-12-21). The row states the end as it
+  was recorded and who confirmed it; no row of a published dataset says it was measured when it was not;
 * it is no test stand-in.
 
 A digest shows that content is what it was when the digest was taken. It cannot show that hardware ran.
@@ -39,7 +40,7 @@ from pathlib import Path
 import re
 
 CONTRACT_NAME = "g7_hand_takeover_source"
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 
 LABEL_CONTRACT = "hand_only_v1"
 EPISODE_SOURCE = "online_takeover"
@@ -58,19 +59,33 @@ PUBLISHED_HAND_DOMAIN = "sdk_user_rad"
 # else it says, so that no spelling of "synthetic" has to be anticipated.
 CAPTURED_RAW_KINDS = ("RAW_CAPTURE_QUARANTINED",)
 
-# How a takeover ended, as its RAW episode records it under this name. Only a measured posture at Mode 2 makes
-# a takeover training data. The other way a takeover may end -- ``session_confirmation_and_backend_acknowledgement``,
-# where the deployment measures no hand posture -- is kept, complete and traceable, in the RAW episode and in the
-# curated episode made from it, and is refused here. Nothing here says whether such a takeover may ever be
-# training data; that is not decided, and no row states it was measured when it was not.
+# How a takeover ended, as its RAW episode records it under this name. ``measured_posture``: a measured hand
+# posture confirmed the hand at Mode 2. ``session_confirmation_and_backend_acknowledgement``: nothing in the
+# deployment measured the posture, and the takeover ended on the session's own confirmation that the hand went
+# to Mode 2 and on the backend's acknowledgement of that one request. Such a takeover is kept, complete and
+# traceable, in the RAW episode and in the curated episode made from it. It is training data only because the
+# operator who watched it confirms its end by hand (the user's decision of 2026-12-21), and the row then says
+# both: the end as it was recorded, and who confirmed it. No row states it was measured when it was not.
 FINISH_BASIS = "finish_basis"
 FINISH_BASIS_MEASURED = "measured_posture"
+FINISH_BASIS_ACKNOWLEDGED = "session_confirmation_and_backend_acknowledgement"
+FINISH_BASIS_TRAINING = (FINISH_BASIS_MEASURED, FINISH_BASIS_ACKNOWLEDGED)
 # What a row says of the measurement itself: that it confirmed the hand at Mode 2. A row that names a
-# measured posture and does not say the measurement confirmed it contradicts itself.
+# measured posture and does not say the measurement confirmed it contradicts itself; one that names an
+# acknowledgement says nothing of a measurement, as there was none.
 FINISH_CONFIRMED = "finish_physical_confirmation"
+# Who confirmed the end of a takeover: the measurement, or -- where there was none -- the operator who
+# watched it.
+FINISH_CONFIRMED_BY = "finish_confirmed_by"
+FINISH_CONFIRMED_BY_MEASUREMENT = "measurement"
+FINISH_CONFIRMED_BY_OPERATOR = "operator"
 FINISH_MEASURED = (
-    "a real-robot takeover must have ended with its Mode 2 confirmed by a measured hand posture; one that ended "
-    "on the session's confirmation and an acknowledgement alone is kept but is not training data"
+    "a real-robot takeover must have ended with its Mode 2 confirmed by a measured hand posture, or on the "
+    "session's confirmation and an acknowledgement that the operator who watched it confirmed by hand"
+)
+FINISH_BY_OPERATOR_SAID = (
+    "a takeover that ended on the session's confirmation and an acknowledgement is training data only when "
+    "the operator who watched it confirms its end by hand"
 )
 
 # What a test stand-in carries so that nothing mistakes it for a capture. It is written by test adapters
@@ -125,10 +140,7 @@ EXACT = {
     "state_representation": STATE_REPRESENTATION,
     "state_hand_domain": STATE_HAND_DOMAIN,
     "action_hand_domain": ACTION_HAND_DOMAIN,
-    FINISH_BASIS: FINISH_BASIS_MEASURED,
 }
-# What each exact field is about, where the general phrase does not say it.
-PHRASES = {FINISH_BASIS: FINISH_MEASURED}
 FINISH_CONFIRMED_SAID = (
     "a row whose takeover ended on a measured posture must say that the measurement confirmed the hand at Mode 2"
 )
@@ -257,6 +269,47 @@ def _empty(value) -> bool:
     return value is None or value in ("", [], {})
 
 
+def finish_problems(row) -> list[str]:
+    """What one row states of how its takeover ended and of who confirmed that end, and whether it contradicts
+    itself. ``finish_basis`` is the end as the RAW episode recorded it; it is one of two.
+
+    A measured posture must be said to have confirmed the hand at Mode 2 (``finish_physical_confirmation`` is
+    True), and is not confirmed by hand. An acknowledgement states that no measurement confirmed the end --
+    ``finish_physical_confirmation`` is None or False, as there was no measurement -- and is training data
+    only when the operator who watched the takeover confirmed its end by hand (``finish_confirmed_by``). A
+    row that states no end, or another one, names none of the two.
+    """
+    if not isinstance(row, dict):
+        return []
+    basis = row.get(FINISH_BASIS)
+    confirmed = row.get(FINISH_CONFIRMED)
+    by = row.get(FINISH_CONFIRMED_BY)
+    if _empty(basis):
+        return [f"{FINISH_BASIS}: missing or empty; {FINISH_MEASURED}"]
+    if basis not in FINISH_BASIS_TRAINING:
+        return [f"{FINISH_BASIS}: must be one of {list(FINISH_BASIS_TRAINING)}, got {basis!r}; {FINISH_MEASURED}"]
+    problems = []
+    if basis == FINISH_BASIS_MEASURED:
+        if confirmed is None:
+            problems.append(f"{FINISH_CONFIRMED}: missing or empty; {FINISH_CONFIRMED_SAID}")
+        elif confirmed is not True:
+            problems.append(f"{FINISH_CONFIRMED}: must be True, got {confirmed!r}; {FINISH_CONFIRMED_SAID}")
+        if by is not None and by != FINISH_CONFIRMED_BY_MEASUREMENT:
+            problems.append(f"{FINISH_CONFIRMED_BY}: must be {FINISH_CONFIRMED_BY_MEASUREMENT!r} or empty, got {by!r}")
+    else:
+        # Nothing measured this end: the row says so by saying nothing (None), or by False.
+        if confirmed is not None and confirmed is not False:
+            problems.append(
+                f"{FINISH_CONFIRMED}: must be empty or False; no measurement confirmed this takeover's end, got {confirmed!r}"
+            )
+        if by != FINISH_CONFIRMED_BY_OPERATOR:
+            shown = "missing or empty" if _empty(by) else f"got {by!r}"
+            problems.append(
+                f"{FINISH_CONFIRMED_BY}: {shown}; {FINISH_BY_OPERATOR_SAID} ({FINISH_CONFIRMED_BY_OPERATOR!r})"
+            )
+    return problems
+
+
 def row_problems(row, *, actual_length=None) -> list[str]:
     """What one provenance row must say, and whether it contradicts itself.
 
@@ -267,7 +320,7 @@ def row_problems(row, *, actual_length=None) -> list[str]:
     problems = stand_in_problems(row)
     for field, expected in EXACT.items():
         value = row.get(field)
-        said = PHRASES.get(field, TAKEOVER)
+        said = TAKEOVER
         if _empty(value):
             problems.append(f"{field}: missing or empty; {said}")
         elif type(value) is not type(expected) or value != expected:
@@ -278,11 +331,7 @@ def row_problems(row, *, actual_length=None) -> list[str]:
             problems.append(f"{field}: missing or empty; {TAKEOVER}")
         elif value is not expected:
             problems.append(f"{field}: must be {expected}, got {value!r}; {TAKEOVER}")
-    confirmed = row.get(FINISH_CONFIRMED)
-    if confirmed is None:
-        problems.append(f"{FINISH_CONFIRMED}: missing or empty; {FINISH_CONFIRMED_SAID}")
-    elif confirmed is not True:
-        problems.append(f"{FINISH_CONFIRMED}: must be True, got {confirmed!r}; {FINISH_CONFIRMED_SAID}")
+    problems += finish_problems(row)
     tags = row.get("episode_tags")
     if (
         not isinstance(tags, list | tuple)

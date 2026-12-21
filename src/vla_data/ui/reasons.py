@@ -66,8 +66,10 @@ REASONS = {
     "HAND_ONLY_REQUIRES_DAGGER_BATCH": "手部接管数据要按真机 DAgger 批次处理：请在数据源处勾选“本批次是真机 DAgger 数据”",
     "DAGGER_BATCH_REQUIRES_HAND_ONLY": "真机 DAgger 批次只接受手部接管（hand_only_v1）的 Episode",
     "AVP_CURATOR_FAILED": "AVP curator 未接受该 Episode，请查看原始详情",
-    # How a takeover ended: only one whose Mode 2 was confirmed by a measured hand posture is training data.
-    "FINISH_NOT_CONFIRMED_BY_MEASUREMENT": "这次手部接管的结束未经实测手部姿态确认（以会话确认 + backend 回执结束）：录制已完整保存，但不导出为训练数据",
+    # How a takeover ended: a measured posture at Mode 2 confirms it; where nothing was measured, the
+    # operator who watched the takeover may confirm the end by hand, one takeover at a time, at the export
+    # step (the user's decision of 2026-12-21).
+    "FINISH_NOT_CONFIRMED_BY_MEASUREMENT": "这次手部接管的结束未经实测手部姿态确认（以会话确认 + backend 回执结束）：录制已完整保存，默认不导出；可在导出步由现场人员逐个确认后导出",
     "EXCLUDE_FROM_EXPERT_TRAINING": "当前 Episode 不适合作为专家训练示范",
     # Export and manifest eligibility diagnostics.
     "D2_INVALID": "物理数据检查未通过",

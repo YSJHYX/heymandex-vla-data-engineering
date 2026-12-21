@@ -47,6 +47,7 @@ def validate_lerobot_export(
                 ),
                 episode=summary.get("episode"),
                 dagger=summary.get("kind") == "dagger",
+                confirmed_finish=summary.get("confirmed_finish") or (),
             )
         else:
             plan = make_plan(

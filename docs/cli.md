@@ -78,8 +78,9 @@ uv run --no-sync vla-data export-lerobot \
 
 真机 DAgger 批次导出加 `--dagger`：只收 hand-only episode，特征多一个逐帧 `expert_action_mask`
 （bool[17]），provenance 带 `joint_order` 与 `published_hand_domain`，供训练侧核对（接管数据集一侧必需；基础数据集一侧是正常数据，2026-12-17 起按用户决定永久豁免配对）；它只能
-发布到真机 DAgger 的 HF 目标。2026-12-17 起只有结束方式被实测手部姿态确认的接管会被导出，其余按
-`FINISH_NOT_CONFIRMED_BY_MEASUREMENT` 排除。详见 [HAND_ONLY_OFFLINE.md](HAND_ONLY_OFFLINE.md)。
+发布到真机 DAgger 的 HF 目标。结束方式由实测手部姿态确认的接管照常导出；以“会话确认 + backend 回执”结束的接管
+默认按 `FINISH_NOT_CONFIRMED_BY_MEASUREMENT` 排除，现场人员确认其结束方式后，用 `--confirm-finish <episode_id>`
+（每个 Episode 重复一次）点名导出（2026-12-21）。详见 [HAND_ONLY_OFFLINE.md](HAND_ONLY_OFFLINE.md)。
 
 ```bash
 uv run --no-sync vla-data export-lerobot \

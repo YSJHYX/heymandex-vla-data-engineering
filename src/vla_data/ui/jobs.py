@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -15,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vla_data.publish.local import build_canonical_manifest, validate_repo_id
-from vla_data.ui.config import DATASET_NAME, UIConfig, inside
+from vla_data.ui.config import DATASET_NAME, EPISODE_ID, UIConfig, inside
 
 STAGES = {
     "clean",
@@ -213,6 +215,19 @@ class PipelineJobRunner:
         ready, unavailable = self.config.dagger_ready()
         if dagger and stage in {"clean", "curate"} and not ready:
             raise ValueError(unavailable)
+        # The operator who watched a takeover confirms its end by hand (the user's decision of 2026-12-21):
+        # episodes are named one by one, for the LeRobot export of a real-robot DAgger batch, and only
+        # under the declaration that goes with the ticked box.
+        confirm_finish = params.get("confirm_finish", [])
+        if not isinstance(confirm_finish, list) or any(
+            not isinstance(item, str) or not EPISODE_ID.fullmatch(item) for item in confirm_finish
+        ):
+            raise TypeError("人工确认结束方式必须是 Episode 编号的列表")
+        confirm_finish = sorted(set(confirm_finish))
+        if confirm_finish and not (dagger and stage == "export"):
+            raise ValueError("人工确认结束方式只适用于真机 DAgger 批次的 LeRobot 导出")
+        if confirm_finish and params.get("finish_confirmed") is not True:
+            raise ValueError("人工确认结束方式需要勾选确认")
         fraction = params.get("validation_fraction", 0.0)
         seed = params.get("split_seed", 17)
         if (
@@ -320,6 +335,8 @@ class PipelineJobRunner:
             if stage in {"clean", "curate"}:
                 request["avp_python"] = str(self.config.avp_python)
                 request["avp_root"] = str(self.config.avp_root)
+        if confirm_finish:
+            request["confirmed_finish"] = confirm_finish
         context = {"fingerprints": fingerprint, "repo_id": repo_id}
         if stage in DAGGER_STAGES:
             context["dagger"] = dagger
@@ -328,6 +345,15 @@ class PipelineJobRunner:
                 if dagger and stage == "export"
                 else self._export_kind(paths.export_root)
             )
+        if confirm_finish:
+            # Who confirmed, when, and of which takeovers: kept with the job, as the provenance rows
+            # say only that the operator did.
+            context["finish_confirmation"] = {
+                "episodes": confirm_finish,
+                "confirmed_by": getpass.getuser(),
+                "host": socket.gethostname(),
+                "confirmed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            }
         if frame_json_root is not None:
             request["frame_json_root"] = frame_json_root
             context["frame_json_root"] = frame_json_root

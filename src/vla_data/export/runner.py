@@ -3,6 +3,7 @@
 import json
 import tempfile
 import time
+from collections.abc import Collection
 from pathlib import Path
 
 from vla_data.batch.runner import _publish_directory
@@ -58,9 +59,13 @@ def export_lerobot(
     force: bool = False,
     dry_run: bool = False,
     dagger: bool = False,
+    confirmed_finish: Collection[str] = (),
 ) -> dict:
     """Build one LeRobot dataset. ``dagger`` exports a real-robot DAgger batch: hand-only
-    takeovers with their expert masks stored per frame, to a repository of their own."""
+    takeovers with their expert masks stored per frame, to a repository of their own.
+    ``confirmed_finish`` names the takeovers of that batch whose end the operator who watched them
+    confirmed by hand (the user's decision of 2026-12-21): one that ended on the session's
+    confirmation and the backend's acknowledgement is exported for them, and its rows say so."""
 
     started = time.monotonic()
     direct = curated_root is not None or quality_root is not None
@@ -70,6 +75,9 @@ def export_lerobot(
         )
     if dagger and not direct:
         raise ValueError("a DAgger export needs curated_root and quality_root")
+    if confirmed_finish and not dagger:
+        raise ValueError("confirming a takeover's end by hand is for a DAgger export")
+    confirmed_finish = tuple(sorted(set(confirmed_finish)))
     if manifest_root is None and not (
         curated_root is not None and quality_root is not None
     ):
@@ -86,6 +94,7 @@ def export_lerobot(
             split_config=split_config,
             episode=episode,
             dagger=dagger,
+            confirmed_finish=confirmed_finish,
         )
         if direct
         else make_plan(manifest_root, dataset_name)
@@ -140,6 +149,9 @@ def export_lerobot(
         "dataset_name": dataset_name,
         "camera_transforms": plan["camera_transforms"],
     }
+    if dagger and confirmed_finish:
+        # What the independent validation rebuilds the plan from: the takeovers the operator confirmed.
+        summary["confirmed_finish"] = list(confirmed_finish)
     if dry_run:
         return {**summary, "status": "DRY_RUN"}
     runtime = worker_call("probe", {}, lerobot_python)
@@ -221,6 +233,7 @@ def export_lerobot(
                 split_config=split_config,
                 episode=episode,
                 dagger=dagger,
+                confirmed_finish=confirmed_finish,
             )
             if direct
             else make_plan(manifest_root, dataset_name)

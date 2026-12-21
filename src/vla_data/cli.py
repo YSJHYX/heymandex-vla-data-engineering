@@ -245,6 +245,15 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="export a real-robot DAgger batch: hand-only takeovers with per-frame expert masks",
     )
+    export.add_argument(
+        "--confirm-finish",
+        action="append",
+        default=[],
+        metavar="EPISODE_ID",
+        help="with --dagger, repeat per episode: the operator who watched this takeover confirms its end "
+        "by hand. Only a takeover that ended on the session's confirmation and the backend's "
+        "acknowledgement, for want of a measurement, is exported for it; its rows say who confirmed the end",
+    )
 
     validate_export = commands.add_parser(
         "validate-lerobot",
@@ -340,6 +349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 force=args.force,
                 dry_run=args.dry_run,
                 dagger=args.dagger,
+                confirmed_finish=args.confirm_finish,
             )
             print(json.dumps(result, indent=2))
             return 0

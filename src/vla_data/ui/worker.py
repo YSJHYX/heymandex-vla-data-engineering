@@ -83,6 +83,15 @@ def execute(request: dict) -> dict:
                 else "开始 LeRobot v2.1 导出"
             },
         )
+        confirmed_finish = request.get("confirmed_finish") or []
+        if confirmed_finish:
+            emit(
+                "log",
+                {
+                    "message": f"现场人员人工确认了 {len(confirmed_finish)} 个接管的结束方式，按原样导出并记 "
+                    f"finish_confirmed_by=operator：{', '.join(confirmed_finish)}"
+                },
+            )
         frame_json_root = request.get("frame_json_root")
         if frame_json_root:
             emit(
@@ -104,6 +113,7 @@ def execute(request: dict) -> dict:
             frame_json_root=frame_json_root,
             force=request.get("force", False),
             dagger=dagger,
+            confirmed_finish=confirmed_finish,
         )
         if result.get("frame_json"):
             emit(

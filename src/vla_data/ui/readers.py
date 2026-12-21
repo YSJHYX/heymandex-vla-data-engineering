@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from vla_data.contracts.source_contract import LABEL_CONTRACT
 from vla_data.diagnostics.d2_episode import (
     compare_episode_diagnostics,
     diagnose_episode,
@@ -104,6 +105,9 @@ def run_snapshot(paths: RunPaths) -> dict:
     validation = _json(paths.export_root / "export_validation.json")
     provenance = _rows(paths.export_root / "export_provenance.jsonl")
     build_rows = {r.get("episode_id"): r for r in (build or {}).get("results", [])}
+    # A real-robot DAgger batch is the one whose build summary says so; its takeovers' ends are read for
+    # the operator's confirmation at the export step (``takeover_finish``, as the curator carried it).
+    hand_only_batch = "dagger_stats" in (build or {})
     quality_rows = {r.get("episode_id"): r for r in (quality or {}).get("results", [])}
     episode_ids = sorted(
         set(build_rows) | set(quality_rows) | {r["episode_id"] for r in raw["details"]}
@@ -119,9 +123,15 @@ def run_snapshot(paths: RunPaths) -> dict:
         )
         d3_raw = d3.get("message") or "; ".join(d3_report_reasons)
         d3_reasons = d3_report_reasons or (d3_raw.split("; ") if d3_raw else [])
+        takeover_finish = None
+        if hand_only_batch:
+            metadata = _json(paths.curated_root / episode_id / "metadata.json") or {}
+            if metadata.get("label_contract") == LABEL_CONTRACT:
+                takeover_finish = metadata.get("takeover_finish") or None
         episodes.append(
             {
                 "episode_id": episode_id,
+                "takeover_finish": takeover_finish,
                 "d2": d2.get("status", "PENDING"),
                 "d2_reason": d2_raw,
                 "d2_reasons": [
