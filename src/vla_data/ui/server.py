@@ -23,7 +23,10 @@ from vla_data.ui.readers import (
 )
 
 STATIC = Path(__file__).with_name("static")
-GUIDE = Path(__file__).resolve().parents[3] / "docs" / "OPERATOR_UI_GUIDE_CN.md"
+# The help page is the repository's root README.md -- the one document the repository keeps. The path
+# resolves in a checkout or an editable install; a built wheel carries only src/vla_data, so there the
+# page says the local guide is missing (see README.md, "离线验证").
+GUIDE = Path(__file__).resolve().parents[3] / "README.md"
 
 
 def lerobot_version(interpreter: Path) -> str | None:
@@ -103,6 +106,8 @@ class UIHandler(BaseHTTPRequestHandler):
             "style.css",
             "diagnostics.css",
             "help.css",
+            "company-logo.png",
+            "company-icon.svg",
         }:
             self._error(HTTPStatus.NOT_FOUND, "页面不存在")
             return
@@ -122,6 +127,7 @@ class UIHandler(BaseHTTPRequestHandler):
         page = (
             '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<link rel="icon" type="image/svg+xml" href="/static/company-icon.svg">'
             "<title>数采人员操作与新电脑部署说明</title>"
             '<link rel="stylesheet" href="/static/help.css"></head>'
             '<body class="help-page"><main><a href="/">← 返回操作界面</a>'
@@ -147,6 +153,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 "/static/style.css",
                 "/static/diagnostics.css",
                 "/static/help.css",
+                "/static/company-logo.png",
+                "/static/company-icon.svg",
             }:
                 self._serve_static(path.rsplit("/", 1)[-1])
             elif path in {"/api/system", "/api/system/status"}:
