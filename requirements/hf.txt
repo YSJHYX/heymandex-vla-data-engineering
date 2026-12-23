@@ -1,0 +1,9 @@
+# 操作台 config/ui.toml 里 hf_python 所需的环境：只用于 Hugging Face 的登录检查与仓库状态查询。
+# 它只需要 huggingface_hub 及其命令行 hf。lerobot_python 所用的 OpenPI 环境已经包含它，
+# 所以 hf_python 可以直接与 lerobot_python 指向同一个解释器；需要单独的环境时才用本文件。
+#
+#   uv venv "$HOME/.venvs/vla-hf" --python 3.12
+#   uv pip install --python "$HOME/.venvs/vla-hf/bin/python" -r requirements/hf.txt
+#
+# hf 命令（hf auth login / hf auth whoami）自 0.34 起提供；本机实测版本 0.36.2。
+huggingface_hub[cli]>=0.34,<1
