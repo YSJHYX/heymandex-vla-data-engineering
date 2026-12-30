@@ -1,0 +1,34 @@
+Proprietary rights notice
+=========================
+
+Copyright © 2026 Hangzhou HeymanDex Technology Co., Ltd.
+All rights reserved for company-owned original material, subject to the
+exceptions below. No third-party copyright ownership is claimed.
+
+Public access does not constitute a new open-source license. No additional
+permission to use, modify, redistribute or commercialize company-owned
+proprietary material is granted without prior written authorization, except
+as permitted by applicable law, GitHub terms, or existing valid licenses.
+GitHub public viewing and forking rights remain unaffected.
+
+Third-party and previously licensed material remains governed by its own
+terms. This notice does not revoke existing grants or relicense third-party
+material. Any applicable notices and license conditions must be preserved.
+Company ownership alone does not extinguish earlier valid grants.
+
+In particular, src/vla_data/contracts/source_contract.py (Git blob
+fb8008374ffe88ba68033e3e291831615a5e7614) matches material distributed in the
+MIT-licensed AVP-SG100 and Apache-2.0-licensed biyivla-pi05-openpi repositories.
+It is excluded from any new exclusive restriction here to the extent of
+existing valid grants. The original MIT and Apache texts are preserved in
+LICENSES/MIT-VisionProTeleop.txt and LICENSES/Apache-2.0.txt as records of
+those distributions, not as a new license for this repository as a whole or
+a determination of which grants apply to each contribution.
+
+The company/legal reviewer must verify authorship, copied/derived material,
+prior public distributions and agreements before asserting proprietary scope
+for any affected material. No earlier MIT/Apache grant is revoked here.
+
+Trademarks, CAD, datasets, model weights and SDK assets are separate from any
+software-license grant. This notice grants no new rights in those assets;
+their applicable terms and existing valid licenses remain in force.

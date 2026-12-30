@@ -347,3 +347,11 @@ uv run --no-sync pytest -q
 6. 仅在确有新增 episode 时，点击「上传到 Hugging Face」，核对二次确认弹窗并勾选确认。随后等待固定 commit SHA 的 fresh download、hash 比对和官方 LeRobot 回读均通过；若远端验收失败，不能视作发布成功。
 
 UI 不提供修改 RAW、task、provenance、HF 删除/覆盖、OpenPI 训练或机器人控制。页面请求只允许固定的 pipeline 动作，服务端校验路径与参数，且全局一次只执行一个 job。日志做 token/secret 基础脱敏；出错时保留报告与 job 日志供数据工程人员排查。UI metadata 位于配置的 `state_dir`，不写入 RAW。
+
+## License and copyright / 许可与版权
+
+Copyright © 2026 Hangzhou HeymanDex Technology Co., Ltd. Company-owned original code is proprietary / all rights reserved, subject to [LICENSE](LICENSE) and existing valid grants. Public access grants no additional open-source permission; use, modification, redistribution or commercialization requires prior written authorization except as permitted by existing licenses, applicable law or GitHub terms, including public viewing/forking rights.
+
+Third-party and previously licensed material retains its own terms; no third-party ownership is claimed. In particular, `src/vla_data/contracts/source_contract.py` is byte-identical to the shared file distributed in the MIT/Apache companion repositories; existing valid grants are preserved, with the original texts retained in [LICENSES/MIT-VisionProTeleop.txt](LICENSES/MIT-VisionProTeleop.txt) and [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). This does not license the whole repository under MIT/Apache or revoke earlier grants. Earlier release provenance and copied/derived material require company/legal scope review.
+
+Company trademarks, CAD, datasets, weights and SDK assets are separate from software-license grants; no new asset rights are granted and existing rights remain valid.
