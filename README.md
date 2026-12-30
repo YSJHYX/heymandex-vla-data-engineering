@@ -490,3 +490,11 @@ VLA_LEROBOT_PYTHON="$LEROBOT_PYTHON" uv run --no-sync pytest -q   # 另外运行
 ```
 
 需要 LeRobot 环境的集成用例在没有 `VLA_LEROBOT_PYTHON` 时跳过。操作台的回归（`tests/ui/`）覆盖路由、CSRF 与来源校验、页面元素、HF 目标以及帮助页，不连接 HF；另有少数用例在本机存有历史验收 episode 时才运行，否则跳过。界面联调可以在临时目录里进行：写一份把 `allowed_data_roots`、`allowed_raw_roots`、`state_dir` 指向临时目录的配置交给 `--config`，`--port` 选一个空闲端口，只从本机 loopback 访问。
+
+## License and copyright / 许可与版权
+
+Copyright © 2026 Hangzhou HeymanDex Technology Co., Ltd. Company-owned original code is proprietary / all rights reserved, subject to [LICENSE](LICENSE) and existing valid grants. Public access grants no additional open-source permission; use, modification, redistribution or commercialization requires prior written authorization except as permitted by existing licenses, applicable law or GitHub terms, including public viewing/forking rights.
+
+Third-party and previously licensed material retains its own terms; no third-party ownership is claimed. In particular, `src/vla_data/contracts/source_contract.py` is byte-identical to the shared file distributed in the MIT/Apache companion repositories; existing valid grants are preserved, with the original texts retained in [LICENSES/MIT-VisionProTeleop.txt](LICENSES/MIT-VisionProTeleop.txt) and [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). This does not license the whole repository under MIT/Apache or revoke earlier grants. Earlier release provenance and copied/derived material require company/legal scope review.
+
+Company trademarks, CAD, datasets, weights and SDK assets are separate from software-license grants; no new asset rights are granted and existing rights remain valid.
